@@ -6,7 +6,7 @@
 
 # See https://pre-commit.com for more information
 # See https://pre-commit.com/hooks.html for more hooks
-exclude: addins/
+exclude: addins/|at-mram/patches/
 minimum_pre_commit_version: "4.0.0"
 repos:
   # Standard pre-commit hooks

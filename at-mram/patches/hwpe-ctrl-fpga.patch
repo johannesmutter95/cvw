@@ -1,0 +1,106 @@
+diff --git a/rtl/hwpe_ctrl_regfile_latch.sv b/rtl/hwpe_ctrl_regfile_latch.sv
+index a8e77e0..c28b055 100644
+--- a/rtl/hwpe_ctrl_regfile_latch.sv
++++ b/rtl/hwpe_ctrl_regfile_latch.sv
+@@ -48,27 +48,14 @@ module hwpe_ctrl_regfile_latch
+    logic [NUM_BYTE-1:0][7:0]                    MemContentxDP[NUM_WORDS];
+    
+    logic [NUM_WORDS-1:0][NUM_BYTE-1:0]          WAddrOneHotxD;
+-   logic [NUM_WORDS-1:0][NUM_BYTE-1:0]          ClocksxC;
+-   logic [NUM_BYTE-1:0][7:0]                    WDataIntxD;
+    
+-   logic                                        clk_int;
+    
+    int                                          unsigned i;
+    int                                          unsigned j;
+    int                                          unsigned k;
+    int                                          unsigned l;
+-   int                                          unsigned m;
+    
+-   genvar                                       x;
+-   genvar                                       y;
+    
+-   tc_clk_gating CG_WE_GLOBAL (
+-      .clk_o     ( clk_int             ),
+-      .en_i      ( WriteEnable | clear ),
+-      .test_en_i ( 1'b0                ),
+-      .clk_i     ( clk                 )
+-   );
+-
+    //-----------------------------------------------------------------------------
+    //-- READ : Read address register
+    //-----------------------------------------------------------------------------
+@@ -111,66 +98,17 @@ module hwpe_ctrl_regfile_latch
+    
+    
+    //-----------------------------------------------------------------------------
+-   //-- WRITE : Clock gating (if integrated clock-gating cells are available)
+-   //-----------------------------------------------------------------------------
+-   generate
+-      for(x=0; x<NUM_WORDS; x++)
+-        begin : CG_CELL_WORD_ITER
+-           for(y=0; y<NUM_BYTE; y++)
+-             begin : CG_CELL_BYTE_ITER
+-                 tc_clk_gating CG_Inst (
+-                   .clk_o(ClocksxC[x][y]),
+-                   .en_i(WAddrOneHotxD[x][y]),
+-                   .test_en_i(1'b0),
+-                   .clk_i(clk_int)
+-                   );
+-             end
+-        end
+-   endgenerate
+-   
+-   
+-   
+-   
++   //-- WRITE : flip-flops with a write enable per byte. Same contents, at the same
++   //-- clock edges, as the latches this module had before.
+    //-----------------------------------------------------------------------------
+-   // WRITE : SAMPLE INPUT DATA
+-   //---------------------------------------------------------------------------  
+    always_ff @(posedge clk)
+-     begin : sample_waddr
+-        for(m=0; m<NUM_BYTE; m++)
+-          begin
+-             if(clear)
+-               WDataIntxD[m] <= '0;
+-             else if(WriteEnable & WriteBE[m])
+-               WDataIntxD[m] <= WriteData[m];
+-          end
+-     end
+-   
+-   
+-   
+-   
+-   
+-   //-----------------------------------------------------------------------------
+-   //-- WRITE : Write operation
+-   //-----------------------------------------------------------------------------  
+-   //-- Generate M = WORDS sequential processes, each of which describes one
+-   //-- word of the memory. The processes are synchronized with the clocks
+-   //-- ClocksxC(i), i = 0, 1, ..., M-1
+-   //-- Use active low, i.e. transparent on low latches as storage elements
+-   //-- Data is sampled on rising clock edge
+-   
+-   
+-   always_latch
+-     begin : latch_wdata
++     begin : p_Write
+         for(k=0; k<NUM_WORDS; k++)
+-          begin : w_WordIter
+-             for(l=0; l<NUM_BYTE; l++)
+-               begin : w_ByteIter
+-                  if( ClocksxC[k][l] == 1'b1)
+-                    MemContentxDP[k][l] = WDataIntxD[l];
+-               end
+-          end
++          for(l=0; l<NUM_BYTE; l++)
++            if(WAddrOneHotxD[k][l])
++              MemContentxDP[k][l] <= clear ? '0 : WriteData[l];
+      end
+-   
++
+    // false paths!!!
+    genvar p;
+    generate

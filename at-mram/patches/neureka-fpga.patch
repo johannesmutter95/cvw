@@ -1,0 +1,515 @@
+diff --git a/rtl/accumulator/neureka_accumulator_buffer.sv b/rtl/accumulator/neureka_accumulator_buffer.sv
+index bcbe83f..882422e 100644
+--- a/rtl/accumulator/neureka_accumulator_buffer.sv
++++ b/rtl/accumulator/neureka_accumulator_buffer.sv
+@@ -29,6 +29,7 @@ module neureka_accumulator_buffer #(
+   input  logic                              clk_i,
+   input  logic                              rst_ni,
+ 
++  input  logic                              ce_i, // clock enable
+   input  logic                              enable_i,
+   input  logic                              clear_i,
+ 
+@@ -54,7 +55,7 @@ module neureka_accumulator_buffer #(
+   logic [NUM_WORDS-1:0][DATA_WIDTH-1:0] buffer_all; // masked buffer used for all;
+   logic [NUM_WORDS-1:0][DATA_WIDTH-1:0] buffer_wide; // masked buffer used for wide;
+ 
+-  logic [NUM_WORDS-1:0] clk_word, clk_word_en;
++  logic [NUM_WORDS-1:0] clk_word_en;
+ 
+   for(genvar ii=0; ii<NUM_WORDS/WIDTH_FACTOR; ii++) begin : buffer_comb_gen
+     for(genvar jj=0; jj<WIDTH_FACTOR; jj++) begin : buffer_comb_gen2
+@@ -98,22 +99,14 @@ module neureka_accumulator_buffer #(
+ 
+   for(genvar ii=0; ii<NUM_WORDS; ii++) begin : buffer_gen
+ 
+-    // word-level clock gating cell
+-    cluster_clock_gating i_cg (
+-      .clk_o     ( clk_word[ii]              ),
+-      .en_i      ( clk_word_en[ii] | clear_i ),
+-      .test_en_i ( 1'b0                      ),
+-      .clk_i     ( clk_i                     )
+-    );
+-
+     // generate flip-flop-based buffers (can not use
+     // latches here due to the direct feedback with adders)
+-    always_ff @(posedge clk_word[ii] or negedge rst_ni)
++    always_ff @(posedge clk_i or negedge rst_ni)
+     begin
+       if(~rst_ni) begin 
+         buffer_q[ii] <= '0;
+       end
+-      else begin 
++      else if(ce_i & (clk_word_en[ii] | clear_i)) begin
+         buffer_q[ii] <= buffer_d[ii];
+       end 
+     end
+diff --git a/rtl/accumulator/neureka_accumulator_normquant.sv b/rtl/accumulator/neureka_accumulator_normquant.sv
+index b900901..54b03e6 100644
+--- a/rtl/accumulator/neureka_accumulator_normquant.sv
++++ b/rtl/accumulator/neureka_accumulator_normquant.sv
+@@ -54,7 +54,6 @@ module neureka_accumulator_normquant #(
+   localparam WIDTH_FACTOR = NEUREKA_MEM_BANDWIDTH / ACC;
+ 
+   logic clk_en_gated, clk_en_state, clk_en_regs, clk_en_normquant, clk_en_normquant_bias;
+-  logic clk_gated, clk_state, clk_regs, clk_normquant, clk_normquant_bias;
+ 
+   logic signed [4*ACC-1:0]                  normalized_q;
+   logic signed [ACC-1:0]                    accumulator_plus_d;
+@@ -198,7 +197,7 @@ module neureka_accumulator_normquant #(
+     end 
+   end 
+ 
+-  always_ff @(posedge clk_state or negedge rst_ni)
++  always_ff @(posedge clk_i or negedge rst_ni)
+   begin : address_counter
+     if(~rst_ni) begin
+       addr_cnt_stage1_q <= '0;
+@@ -209,7 +208,7 @@ module neureka_accumulator_normquant #(
+       addr_cnt_en_stage2_q <= '0;
+ 
+     end
+-    else begin
++    else if(clk_en_state) begin
+       addr_cnt_stage1_q <= addr_cnt_stage1_d;
+       addr_cnt_stage2_q <= addr_cnt_stage2_d;
+       addr_cnt_stage2_2q <= addr_cnt_stage2_q;
+@@ -221,7 +220,7 @@ module neureka_accumulator_normquant #(
+ 
+   assign accumulator_clr  = clear_i | ctrl_i.clear;
+ 
+-  // clock-gate modules hierarchically to save dynamic power
++  // clock enables of the different groups of registers
+   assign clk_en_gated          = ctrl_i.enable_streamout  & ctrl_i.clock_gating | accumulator_clr;
+   assign clk_en_state          = ctrl_i.last_pe | clk_en_gated;
+   assign clk_en_regs           = (ctrl_i.enable_streamout & (fsm_state_q != AQ_IDLE)) | accumulator_clr;
+@@ -230,46 +229,12 @@ module neureka_accumulator_normquant #(
+   assign clk_en_normquant_bias = (ctrl_i.enable_streamout & (fsm_state_q == AQ_NORMQUANT
+                                                           || fsm_state_q == AQ_NORMQUANT_BIAS)) | accumulator_clr;
+ 
+-  cluster_clock_gating i_hier_accum_gate (
+-    .clk_i     ( clk_i        ),
+-    .en_i      ( clk_en_gated ),
+-    .test_en_i ( test_mode_i  ),
+-    .clk_o     ( clk_gated    )
+-  );
+-
+-  cluster_clock_gating i_hier_state_gate (
+-    .clk_i     ( clk_i        ),
+-    .en_i      ( clk_en_state ),
+-    .test_en_i ( test_mode_i  ),
+-    .clk_o     ( clk_state    )
+-  );
+-
+-  cluster_clock_gating i_hier_regs_gate (
+-    .clk_i     ( clk_i       ),
+-    .en_i      ( clk_en_regs ),
+-    .test_en_i ( test_mode_i ),
+-    .clk_o     ( clk_regs    )
+-  );
+-
+-  cluster_clock_gating i_hier_nq_gate (
+-    .clk_i     ( clk_i            ),
+-    .en_i      ( clk_en_normquant ),
+-    .test_en_i ( test_mode_i      ),
+-    .clk_o     ( clk_normquant    )
+-  );
+-
+-  cluster_clock_gating i_hier_nqb_gate (
+-    .clk_i     ( clk_i                 ),
+-    .en_i      ( clk_en_normquant_bias ),
+-    .test_en_i ( test_mode_i           ),
+-    .clk_o     ( clk_normquant_bias    )
+-  );
+-
+   neureka_accumulator_buffer #(
+     .DATA_WIDTH(NEUREKA_ACCUM_SIZE),
+     .NUM_WORDS(NEUREKA_TP_OUT)
+   ) i_accumulator_buffer (
+-    .clk_i        ( clk_regs        ),
++    .clk_i        ( clk_i           ),
++    .ce_i         ( clk_en_regs     ),
+     .rst_ni       ( rst_ni          ),
+ 
+     .enable_i     ( enable_i        ),
+@@ -294,7 +259,7 @@ module neureka_accumulator_normquant #(
+ 
+   neureka_accumulator_adder #(
+   ) i_accumulator_adder (
+-    .clk_i        ( clk_gated     ),
++    .clk_i        ( clk_i         ),
+     .rst_ni       ( rst_ni        ),
+     .test_mode_i  ( test_mode_i   ),
+     .clear_i      ( clear_i       ),
+@@ -312,7 +277,8 @@ module neureka_accumulator_normquant #(
+     .PIPE            ( PIPE_NORMQUANT   ),
+     .OUTPUT_REGISTER ( OUTREG_NORMQUANT )
+   ) i_normquant (
+-    .clk_i         ( clk_normquant   ),
++    .clk_i         ( clk_i           ),
++    .ce_i          ( clk_en_normquant ),
+     .rst_ni        ( rst_ni          ),
+     .test_mode_i   ( test_mode_i     ),
+     .clear_i       ( clear_i         ),
+@@ -330,7 +296,8 @@ module neureka_accumulator_normquant #(
+ 
+ // Only used for the shift as the bias is done using neureka_accumulator_adder 
+   neureka_normquant_bias i_normquant_bias (
+-    .clk_i         ( clk_normquant_bias ),
++    .clk_i         ( clk_i              ),
++    .ce_i          ( clk_en_normquant_bias ),
+     .rst_ni        ( rst_ni             ),
+     .test_mode_i   ( test_mode_i        ),
+     .clear_i       ( clear_i            ),
+@@ -387,11 +354,11 @@ module neureka_accumulator_normquant #(
+         end 
+       end 
+ 
+-      always_ff @(posedge clk_state or negedge rst_ni)
++      always_ff @(posedge clk_i or negedge rst_ni)
+       begin
+         if(~rst_ni) begin
+           shift_data_stage2_q[ii] <= '0;
+-        end else begin
++        end else if(clk_en_state) begin
+           shift_data_stage2_q[ii] <= shift_data_stage2_d[ii];
+         end
+       end
+@@ -405,12 +372,12 @@ module neureka_accumulator_normquant #(
+   assign flags_o.addr_cnt_en_q = addr_cnt_en_stage1_q;
+   assign flags_o.count    = full_accumulation_cnt_q;
+   
+-  always_ff @(posedge clk_state or negedge rst_ni)
++  always_ff @(posedge clk_i or negedge rst_ni)
+   begin : fsm_state_seq
+     if(~rst_ni) begin
+       fsm_state_q <= AQ_IDLE;
+     end
+-    else begin 
++    else if(clk_en_state) begin 
+       fsm_state_q <= fsm_state_d;
+     end
+   end
+@@ -630,13 +597,13 @@ module neureka_accumulator_normquant #(
+   end
+ 
+ 
+-  always_ff @(posedge clk_state or negedge rst_ni)
++  always_ff @(posedge clk_i or negedge rst_ni)
+   begin
+     if(~rst_ni) begin
+       conv_handshake_q <= '0;
+       conv_handshake_2q <= '0;
+     end
+-    else begin
++    else if(clk_en_state) begin
+       conv_handshake_q <= conv_handshake_d;
+       conv_handshake_2q <= conv_handshake_q;
+     end
+@@ -655,12 +622,12 @@ module neureka_accumulator_normquant #(
+   end
+ 
+ 
+-  always_ff @(posedge clk_state or negedge rst_ni)
++  always_ff @(posedge clk_i or negedge rst_ni)
+   begin : accum_counter
+     if(~rst_ni) begin
+       full_accumulation_cnt_q <= '0;
+     end
+-    else begin
++    else if(clk_en_state) begin
+       full_accumulation_cnt_q <= full_accumulation_cnt_d;
+     end
+   end
+@@ -685,12 +652,12 @@ module neureka_accumulator_normquant #(
+     end
+   end 
+ 
+-  always_ff @(posedge clk_state or negedge rst_ni)
++  always_ff @(posedge clk_i or negedge rst_ni)
+   begin : qw_counter
+     if(~rst_ni) begin
+       qw_accumulation_cnt_q <= '0;
+     end
+-    else begin
++    else if(clk_en_state) begin
+       qw_accumulation_cnt_q <= qw_accumulation_cnt_d;
+     end
+   end
+@@ -708,24 +675,24 @@ module neureka_accumulator_normquant #(
+     end
+   end 
+ 
+-  always_ff @(posedge clk_state or negedge rst_ni)
++  always_ff @(posedge clk_i or negedge rst_ni)
+   begin
+     if(~rst_ni) begin
+       shift_data_stage1_q <= '0;
+     end
+-    else begin
++    else if(clk_en_state) begin
+       shift_data_stage1_q <= shift_data_stage1_d;
+     end
+   end
+ 
+   assign shift_data_stage2_en_d = clear_i ? '0 : ctrl_i.weight_offset | (~ctrl_i.norm_option_shift & ctrl_i.sample_shift) | (fsm_state_q==AQ_NORMQUANT_SHIFT) | (fsm_state_q==AQ_NORMQUANT_BIAS) | (fsm_state_q==AQ_NORMQUANT);
+ 
+-  always_ff @(posedge clk_state or negedge rst_ni)
++  always_ff @(posedge clk_i or negedge rst_ni)
+   begin
+     if(~rst_ni) begin
+       shift_data_stage2_en_q <= '0;
+     end
+-    else begin
++    else if(clk_en_state) begin
+       shift_data_stage2_en_q <= shift_data_stage2_en_d;
+     end
+   end
+diff --git a/rtl/accumulator/neureka_normquant.sv b/rtl/accumulator/neureka_normquant.sv
+index f1d216d..bdd2821 100644
+--- a/rtl/accumulator/neureka_normquant.sv
++++ b/rtl/accumulator/neureka_normquant.sv
+@@ -34,6 +34,7 @@ module neureka_normquant #(
+   // global signals
+   input  logic                          clk_i,
+   input  logic                          rst_ni,
++  input  logic                          ce_i, // clock enable
+   input  logic                          test_mode_i,
+   // local clear
+   input  logic                          clear_i,
+@@ -81,7 +82,7 @@ module neureka_normquant #(
+         .rst_ni             ( rst_ni               ),
+         .test_mode_i        ( test_mode_i          ),
+         .clear_i            ( clear_i              ),
+-        .enable_i           ( 1'b1                 ),
++        .enable_i           ( ce_i                 ),
+         .norm_mult_signed_i ( norm_mult_signed     ),
+         .accumulator_i      ( accumulator_selected ),
+         .product_o          ( product [ii]         )
+@@ -114,6 +115,7 @@ module neureka_normquant #(
+       ) i_shifter (
+         .clk_i         ( clk_i                    ),
+         .rst_ni        ( rst_ni                   ),
++        .ce_i          ( ce_i                     ),
+         .test_mode_i   ( test_mode_i              ),
+         .clear_i       ( clear_i                  ),
+         .data_i        ( product_to_shift[ii]     ),
+diff --git a/rtl/accumulator/neureka_normquant_bias.sv b/rtl/accumulator/neureka_normquant_bias.sv
+index ea7ef14..2ac06e8 100644
+--- a/rtl/accumulator/neureka_normquant_bias.sv
++++ b/rtl/accumulator/neureka_normquant_bias.sv
+@@ -32,6 +32,7 @@ module neureka_normquant_bias #(
+   // global signals
+   input  logic                         clk_i,
+   input  logic                         rst_ni,
++  input  logic                         ce_i, // clock enable
+   input  logic                         test_mode_i,
+   // local clear
+   input  logic                         clear_i,
+@@ -62,6 +63,7 @@ module neureka_normquant_bias #(
+       ) i_shifter (
+         .clk_i         ( clk_i                    ),
+         .rst_ni        ( rst_ni                   ),
++        .ce_i          ( ce_i                     ),
+         .test_mode_i   ( test_mode_i              ),
+         .clear_i       ( clear_i                  ),
+         .data_i        ( biased_data[ii]          ),
+diff --git a/rtl/accumulator/neureka_normquant_shifter.sv b/rtl/accumulator/neureka_normquant_shifter.sv
+index 6bf969a..90e8bc4 100644
+--- a/rtl/accumulator/neureka_normquant_shifter.sv
++++ b/rtl/accumulator/neureka_normquant_shifter.sv
+@@ -29,6 +29,7 @@ module neureka_normquant_shifter #(
+ ) (
+   input  logic                           clk_i,
+   input  logic                           rst_ni,
++  input  logic                           ce_i, // clock enable
+   input  logic                           test_mode_i,
+   input  logic                           clear_i,
+   input  logic unsigned [INT-1:0]        data_i,
+@@ -150,7 +151,7 @@ module neureka_normquant_shifter #(
+       if(~rst_ni) begin
+         accumulator_q <= '0;
+       end
+-      else begin
++      else if(ce_i) begin
+         accumulator_q <= accumulator_d;
+       end
+     end
+diff --git a/rtl/array/neureka_binconv_array.sv b/rtl/array/neureka_binconv_array.sv
+index 5c852b7..144ef2a 100644
+--- a/rtl/array/neureka_binconv_array.sv
++++ b/rtl/array/neureka_binconv_array.sv
+@@ -323,20 +323,13 @@ module neureka_binconv_array #(
+       end
+ 
+       // column instantiation
+-      logic clk_gated;
+-      cluster_clock_gating i_hier_column_gate (
+-        .clk_i     ( clk_i                                         ),
+-        .en_i      ( enable_i & ctrl_i.enable_pe[ii] | clear_i     ),
+-        .test_en_i ( test_mode_i                                   ),
+-        .clk_o     ( clk_gated                                     )
+-      );
+ 
+       neureka_binconv_pe #(
+         .COLUMN_SIZE ( COLUMN_SIZE ),
+         .BLOCK_SIZE  ( BLOCK_SIZE ),
+         .TP_IN       ( TP_IN         )
+       ) i_pe (
+-        .clk_i         ( clk_gated                                                                     ),
++        .clk_i         ( clk_i                                                                         ),
+         .rst_ni        ( rst_ni                                                                        ),
+         .test_mode_i   ( test_mode_i                                                                   ),
+         .enable_i      ( enable_i & ctrl_i.enable_pe[ii]                                               ),
+diff --git a/rtl/array/neureka_binconv_col.sv b/rtl/array/neureka_binconv_col.sv
+index a83c7ca..f85585d 100644
+--- a/rtl/array/neureka_binconv_col.sv
++++ b/rtl/array/neureka_binconv_col.sv
+@@ -45,13 +45,9 @@ module neureka_binconv_column #(
+   output flags_binconv_block_t   flags_o
+ );
+ 
+-  logic clk_gated;
+-  cluster_clock_gating i_hier_block_gate (
+-    .clk_i     ( clk_i              ),
+-    .en_i      ( enable_i | clear_i ),
+-    .test_en_i ( test_mode_i        ),
+-    .clk_o     ( clk_gated          )
+-  );
++  // clock enable of all registers
++  logic ce;
++  assign ce = enable_i | clear_i;
+ 
+   ///////////////////////////////////////////
+   // Local Params, Interfaces, and Signals //
+@@ -176,14 +172,14 @@ module neureka_binconv_column #(
+ 
+     if (PIPELINE ==1 ) begin : pipe_stage_gen
+ 
+-      always_ff @(posedge clk_gated or negedge rst_ni)
++      always_ff @(posedge clk_i or negedge rst_ni)
+       begin
+         if(~rst_ni) begin
+           binconv_col_pres_nonscaled_data_q       <= '0;
+           binconv_col_pres_nonscaled_valid_q      <= '0;
+           scale_ctrl_q <= '0;
+         end
+-        else begin
++        else if(ce) begin
+           binconv_col_pres_nonscaled_data_q       <= binconv_col_pres_nonscaled_data_d;
+           binconv_col_pres_nonscaled_valid_q      <= binconv_col_pres_nonscaled_valid_d;
+           scale_ctrl_q <= scale_ctrl_d;
+@@ -239,7 +235,7 @@ module neureka_binconv_column #(
+     .OUT_ACC     ( COL_SCALED_WIDTH     ),
+     .N_SHIFTS    ( 8                    )
+   ) i_binconv_scale (
+-    .clk_i       ( clk_gated      ),
++    .clk_i       ( clk_i          ),
+     .rst_ni      ( rst_ni         ),
+     .test_mode_i ( test_mode_i    ),
+     .data_i      ( pres_nonscaled ),
+@@ -280,12 +276,12 @@ module neureka_binconv_column #(
+     end  
+   end   
+ 
+-  always_ff @(posedge clk_gated or negedge rst_ni)
++  always_ff @(posedge clk_i or negedge rst_ni)
+     begin
+       if(~rst_ni) begin 
+         binconv_col_pres_data_q <= '0;
+         binconv_col_pres_valid_q <= '0;
+-      end else begin 
++      end else if(ce) begin
+         binconv_col_pres_data_q <= binconv_col_pres_data_d;
+         binconv_col_pres_valid_q <= binconv_col_pres_valid_d;
+       end 
+diff --git a/rtl/array/neureka_binconv_pe.sv b/rtl/array/neureka_binconv_pe.sv
+index 4eaa720..bb9e7ef 100644
+--- a/rtl/array/neureka_binconv_pe.sv
++++ b/rtl/array/neureka_binconv_pe.sv
+@@ -131,7 +131,7 @@ module neureka_binconv_pe #(
+         .clk_i        ( clk_i                                                 ),
+         .rst_ni       ( rst_ni                                                ),
+         .test_mode_i  ( test_mode_i                                           ),
+-        .enable_i     ( ctrl_col.enable_block[0]                              ),
++        .enable_i     ( enable_i & ctrl_col.enable_block[0]                   ),
+         .clear_i      ( clear_i                                               ),
+         .activation_i ( activation_i [(ii+1)*COLUMN_SIZE-1:ii*COLUMN_SIZE]    ),
+         .weight_i     ( weight_transposed[(ii+1)*COLUMN_SIZE-1:ii*COLUMN_SIZE]),
+@@ -190,7 +190,7 @@ module neureka_binconv_pe #(
+       binconv_core_pres_q <= '0;
+       binconv_core_pres_valid_q <= '0;
+       binconv_core_pres_strb_q  <= '0;
+-    end else begin  
++    end else if(enable_i | clear_i) begin
+       binconv_core_pres_q <= binconv_core_pres_d;
+       binconv_core_pres_valid_q <= binconv_core_pres_valid_d;
+       binconv_core_pres_strb_q  <= binconv_core_pres_strb_d;
+diff --git a/rtl/input_buffer/neureka_input_buffer_scm.sv b/rtl/input_buffer/neureka_input_buffer_scm.sv
+index 419d8eb..5f1504c 100644
+--- a/rtl/input_buffer/neureka_input_buffer_scm.sv
++++ b/rtl/input_buffer/neureka_input_buffer_scm.sv
+@@ -49,7 +49,6 @@ module neureka_infeat_buffer_scm
+   // Read address register, located at the input of the address decoder
+   logic [NUM_WORDS-1:0][DATA_WIDTH-1:0] buffer;
+   logic [NUM_WORDS-1:0]  waddr_onehot;
+-  logic [NUM_WORDS-1:0]  clk_we;
+ 
+   logic [DATA_WIDTH-1:0] wdata_q;
+ 
+@@ -67,7 +66,7 @@ module neureka_infeat_buffer_scm
+   end
+ 
+   // ========================================================================
+-  // SCM (LATCHES)
++  // MEMORY (FLIP-FLOPS)
+   // ========================================================================
+ 
+   // use the sampled address to select the correct rdata_o
+@@ -88,34 +87,23 @@ module neureka_infeat_buffer_scm
+     end
+   endgenerate
+ 
+-  // generate one clock-gating cell for each register element
+-  generate
+-    for(genvar ii=0; ii<NUM_WORDS; ii++) begin : CG_CELL_WORD_ITER
+-
+-      cluster_clock_gating i_cg
+-      (
+-        .clk_o     ( clk_we[ii]       ),
+-        .en_i      ( waddr_onehot[ii] ),
+-        .test_en_i ( test_mode_i      ),
+-        .clk_i     ( clk_i            )
+-      );
+-
+-    end
+-  endgenerate
++  // The latches took over wdata_q while the clock was high, right after it had sampled wdata_i. The flip-flops
++  // take the same value at the same edge.
++  logic [DATA_WIDTH-1:0] wdata_next;
++  assign wdata_next = clear_i ? '0 : we_i ? wdata_i : wdata_q;
+ 
+   generate
+-
+-    for(genvar ii=0; ii<NUM_WORDS; ii++) begin : LATCH
+-
+-      always_latch
+-      begin : latch_wdata
+-        if( clk_we[ii] ) begin
+-          buffer[ii] = clear_i ? '0 : wdata_q;
+-        end
++    for(genvar ii=0; ii<NUM_WORDS; ii++) begin : WORD
++
++      always_ff @(posedge clk_i or negedge rst_ni)
++      begin
++        if(~rst_ni)
++          buffer[ii] <= '0;
++        else if(waddr_onehot[ii] | test_mode_i)
++          buffer[ii] <= wdata_next;
+       end
+ 
+     end
+-
+   endgenerate
+ 
+   assign infeat_buffer_o = buffer;

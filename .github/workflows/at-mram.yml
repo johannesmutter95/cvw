@@ -1,0 +1,90 @@
+##################################
+# at-mram.yml
+# SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
+#
+# Simulates Wally with the at-MRAM subsystem (at-mram/) in Verilator.
+# On every push and pull request that touches the design: one layer of every kind, outputs compared byte by byte.
+# Nightly and on request: the trained MobileNet-V2 on one photo.
+##################################
+
+name: at-MRAM
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'at-mram/**'
+      - 'src/**'
+      - 'config/shared/**'
+      - '.github/workflows/at-mram.yml'
+  pull_request:
+    paths:
+      - 'at-mram/**'
+      - 'src/**'
+      - 'config/shared/**'
+      - '.github/workflows/at-mram.yml'
+  schedule:
+    - cron: "0 3 * * *"
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # the commit Wally pins in bin/installation/verilator-install.sh
+  VERILATOR_COMMIT: 60f166e1ef2a52ddbf46df0c5bd88783bd1f4a2b
+
+jobs:
+  simulate:
+    name: ${{ github.event_name == 'schedule' && 'Whole photo' || 'Layers' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v7
+
+    - name: Install packages
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends gcc-riscv64-unknown-elf autoconf flex bison help2man libfl-dev ccache
+        python3 -m pip install --break-system-packages numpy tflite pillow
+
+    - name: Restore Verilator
+      id: verilator
+      uses: actions/cache@v4
+      with:
+        path: ~/verilator
+        key: verilator-${{ runner.os }}-${{ env.VERILATOR_COMMIT }}
+
+    - name: Build Verilator
+      if: steps.verilator.outputs.cache-hit != 'true'
+      run: |
+        git init -q verilator-src && cd verilator-src
+        git remote add origin https://github.com/verilator/verilator
+        git fetch -q --depth 1 origin "$VERILATOR_COMMIT" && git checkout -q FETCH_HEAD
+        autoconf && ./configure --prefix="$HOME/verilator"
+        make -j"$(nproc)" && make install
+
+    - name: Fetch the PULP sources
+      working-directory: at-mram
+      run: make deps
+
+    - name: Layers
+      if: github.event_name != 'schedule'
+      working-directory: at-mram
+      run: PATH="$HOME/verilator/bin:$PATH" make check
+
+    - name: Whole photo
+      if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      working-directory: at-mram
+      run: |
+        scripts/fetch_model.sh
+        PATH="$HOME/verilator/bin:$PATH" make check-photo
+
+    - name: Keep the build log if something failed
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: at-mram-logs
+        path: at-mram/build/**/verilator.log

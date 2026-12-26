@@ -1,0 +1,60 @@
+--- a/rtl/array/neureka_binconv_col.sv
++++ b/rtl/array/neureka_binconv_col.sv
+@@ -291,7 +291,7 @@
+     assign scale_ctrl.shift_sel = (ctrl_i.filter_mode == NEUREKA_FILTER_MODE_3X3_DW & ctrl_i.weight_offset) ? '0 :
+                                   (ctrl_i.filter_mode == NEUREKA_FILTER_MODE_1X1)     ? ctrl_i.scale_shift :
+                                   ctrl_i.block_cnt;
+-    assign scale_ctrl.invert = 1'b0;
++    assign scale_ctrl.invert = ctrl_i.msb_neg & ~ctrl_i.weight_offset & (scale_ctrl.shift_sel == ctrl_i.qw - 1);
+   endgenerate
+ 
+ endmodule // neureka_binconv_column
+--- a/rtl/ctrl/neureka_ctrl.sv
++++ b/rtl/ctrl/neureka_ctrl.sv
+@@ -152,6 +152,8 @@
+   assign config_.filter_mask_right   = reg_file.hwpe_params[NEUREKA_REG_FILTER_MASK][23:16];
+   assign config_.filter_mask_bottom  = reg_file.hwpe_params[NEUREKA_REG_FILTER_MASK][15: 8];
+   assign config_.filter_mask_left    = reg_file.hwpe_params[NEUREKA_REG_FILTER_MASK][ 7: 0];
++  assign config_.signed_weights      = reg_file.hwpe_params[NEUREKA_REG_CONFIG0][28];
++  assign config_.no_weight_offset    = reg_file.hwpe_params[NEUREKA_REG_CONFIG0][27];
+   assign config_.feat_broadcast      = reg_file.hwpe_params[NEUREKA_REG_CONFIG0][26];
+   assign config_.norm_option_bias    = reg_file.hwpe_params[NEUREKA_REG_CONFIG0][25];
+   assign config_.norm_option_shift   = reg_file.hwpe_params[NEUREKA_REG_CONFIG0][24];
+@@ -951,6 +953,7 @@
+   assign ctrl_engine.ctrl_binconv_array.ctrl_pe.padding_value           = config_.padding_value;
+   assign ctrl_engine.ctrl_binconv_array.ctrl_pe.dw_accum                = (state==MATRIXVEC) & (config_.filter_mode == NEUREKA_FILTER_MODE_3X3_DW) & (state != WEIGHTOFFS);
+   assign ctrl_engine.ctrl_binconv_array.ctrl_pe.ctrl_col.qw             = config_.weight_bits;
++  assign ctrl_engine.ctrl_binconv_array.ctrl_pe.ctrl_col.msb_neg        = config_.signed_weights;
+   assign ctrl_engine.ctrl_binconv_array.ctrl_pe.ctrl_col.filter_mode    = config_.filter_mode;
+   assign ctrl_engine.ctrl_binconv_array.ctrl_pe.ctrl_col.weight_offset  = state==LOAD | state==WEIGHTOFFS;
+   
+--- a/rtl/ctrl/neureka_ctrl_fsm.sv
++++ b/rtl/ctrl/neureka_ctrl_fsm.sv
+@@ -140,7 +140,7 @@
+       end
+ 
+       WEIGHTOFFS: begin
+-          if(accumulators_state == AQ_ACCUM_DONE) begin
++          if(config_i.no_weight_offset | (accumulators_state == AQ_ACCUM_DONE)) begin
+               state_d = MATRIXVEC;
+               state_change_d = 1'b1;
+           end
+--- a/rtl/neureka_package.sv
++++ b/rtl/neureka_package.sv
+@@ -272,6 +272,7 @@
+     logic [$clog2(8):0] scale_shift;
+     logic                weight_offset;
+     logic                dw_weight_offset;
++    logic                msb_neg;
+     logic                clear;
+     logic [NEUREKA_COLUMN_SIZE-1:0] enable_block;
+     logic [$clog2(NEUREKA_QA_IN):0] block_cnt;
+@@ -459,6 +460,8 @@
+     logic        streamin;
+     logic        streamout_quant;
+     logic        wmem_sel;
++    logic        no_weight_offset; // skip the weight offset pass: the weights' zero point is 0
++    logic        signed_weights;   // weights are two's complement: the top bit plane counts negative
+     logic        prefetch;
+     logic        mode_linear;
+     logic        mode_strided;
