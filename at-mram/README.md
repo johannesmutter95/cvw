@@ -41,6 +41,7 @@ Wally's own tool chain and `setup.sh` are not needed.
     make check                     # one layer of every kind, about a minute after the first build
     make check-tiles               # four tiled blocks through the second-level memory and its DMA
     make check-tcdm                # the activation memory alone, see "Tests of the tests"
+    make check-regs                # the registers: values after reset, read back, writes while a copy runs
     make check JITTER=1            # the same checks with random memory timing, see "Tests of the tests"
     make run                       # 8x8 pixels, 64 -> 64 channels
     make run H=7 W=5 KIN=40 KOUT=24 SEED=3
@@ -760,6 +761,27 @@ Tried with the check taken out: a program for 6x6 on the 4x4 hardware gets 1,789
 nothing else. A program for 4x4 on the 6x6 hardware computed the plain 1x1 layer correctly; padded layers were not
 tried, and their padding is counted from the edge of the array, so the check asks for the same size in both
 directions. The Amazon host program does not read the register yet: it reaches only its own registers.
+
+## Register test
+
+`make check-regs` (`sw/regs.c`, under a second; after the reset-value and access tests of core-v-verif). It needs no
+weights and no layer, and runs before anything else has written a register:
+
+- every control register reads its reset value (all 0, `READ_AHEAD` 8, `FEATURES` as built), and reading them counts
+  no error;
+- each writable register keeps exactly the bits that exist: `MRAM_LOCK` one bit, `DMA_SRC` and `DMA_DST` 32,
+  `READ_AHEAD` every value from 0 to 31 (above 16 it becomes 16), `ERR_INFO` only the interrupt switch;
+- the counters and `FEATURES` do not change when written, and a write to `BUSY_CYCLES` clears all of them together
+  with the first error;
+- `DMA_SRC`, `DMA_DST` and `DMA_LEN` are written while a copy of 2,048 bytes runs: the copy arrives whole at its own
+  destination, nothing lands behind it, and the second start is ignored;
+- N-EUREKA's 24 job registers hold what is written.
+
+It found no fault. Seven bugs planted in these registers and in the error counting of the section above
+(`scripts/mutation.py --only C1,C2,C3,C4,C5,C6,C7`) are all noticed: four by this test (`READ_AHEAD` not limited, a
+copy restarted by a write, the first error kept over a clear, `MRAM_LOCK` taking the wrong bit) and three by the
+wrong-address experiment at the end of `make check`. `scripts/mutation.py` now plants 34 bugs; the tables in "Tests
+of the tests" are from the run of the first 27.
 
 ## Changes to third-party code
 

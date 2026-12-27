@@ -79,6 +79,7 @@ jobs:
         make check                    # every output byte, and the accelerator's cycle counts
         make check-tiles              # the second-level memory and its DMA
         make check-tcdm               # the activation memory alone: promised slots, random accesses
+        make check-regs               # registers: reset values, read back, writes while a copy runs
         make check JITTER=1           # the same with random memory timing
         make check-tiles JITTER=1
         make check-random COUNT=20    # layers of random shape and options

@@ -73,7 +73,7 @@ M = $(B)/mobilenet_$(FLOW)_$(basename $(notdir $(IMAGE)))_$(WEIGHTS)_$(DMA_WAYS)
 NET ?= small
 
 
-.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-tcdm check-random check-photo FORCE
+.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-tcdm check-regs check-random check-photo FORCE
 #   make check        the short regression that runs on every push (.github/workflows/at-mram.yml): one layer of every
 #                     kind, each with weights from MRAM and from SRAM, every output byte compared. About a minute after the build.
 #   make check-photo  the nightly one: the trained MobileNet-V2 on one photo (scripts/fetch_model.sh fetches model and photo)
@@ -109,6 +109,9 @@ $(B)/tcdm/Vtb_tcdm: rtl/tcdm.sv tb/tb_tcdm.sv tb/sim_jitter.sv
 	mkdir -p $(B)/tcdm
 	$(VERILATOR) --binary --timing --assert -j 0 --top-module tb_tcdm $(NOWARN) -Mdir $(B)/tcdm $(addprefix $(ROOT)/,$^) \
 	  > $(B)/tcdm/verilator.log 2>&1 || (grep -A6 -m20 Error $(B)/tcdm/verilator.log; false)
+#   make check-regs   the registers (sw/regs.c): values after reset, read back, counters, writes while a copy runs. Seconds.
+check-regs: $(B)/obj/Vtb_at_mram $(B)/regs.hex
+	$(B)/obj/Vtb_at_mram +image=$(B)/regs.hex $(SIM)
 #   make check-random  layers of random shape and options (scripts/random_layers.py): COUNT= layers from RSEED=,
 #                     RJITTER=1 gives each of them random memory timing as well. About 15 seconds a layer.
 COUNT ?= 20
@@ -185,6 +188,7 @@ $(B)/network.h: FORCE
 	python3 model/gen_network.py --net $(NET) --size $(SIZE) --seed $(SEED) --out $@
 $(B)/prog.elf: sw/main.c $(B)/layer.h
 $(B)/net.elf: sw/network.c $(B)/network.h
+$(B)/regs.elf: sw/regs.c
 $(B)/%/tiles.elf: sw/tiles.c sw/answer.h sw/crt0.S sw/link.ld sw/driver.h $(B)/%/tiles.h
 	$(CROSS)gcc -march=rv64imac_zicsr -mabi=lp64 -mcmodel=medany -O2 -Wall -Wno-unused-function -ffreestanding -nostdlib -DPE_DIM=$(PE) \
 	  -DTWO_WAY=$(if $(filter 2,$(DMA_WAYS)),1,0) -I$(@D) -Isw -Wl,--defsym=_stack_top=$(STACK) -T sw/link.ld sw/crt0.S sw/tiles.c -o $@

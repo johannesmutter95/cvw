@@ -6,7 +6,7 @@ one line of the design, rebuilds the simulation and runs the tests of TESTS in o
 test notices is a hole in the tests, or a bug that changes only the timing. The method is the mutation check of the
 Cache-22 project (github.com/IamSid44/Cache-22, docs/VERIFICATION.md).
 
-  scripts/mutation.py                  all bugs, about three quarters of an hour on four cores
+  scripts/mutation.py                  all bugs, about an hour on four cores
   scripts/mutation.py --only R1,D2     some of them
   scripts/mutation.py --photo          tries the nightly whole-photo test last, on the bugs nothing else notices
   scripts/mutation.py --list           what would be planted
@@ -129,6 +129,35 @@ MUTANTS = [
      "assign t_valid  = s_valid & ~dma_wr_q;",
      "assign t_valid  = s_valid;",
      "the accelerator sees an answer for an access that was the DMA's"),
+    # -- control registers, wrong addresses
+    ("C1", "data", "rtl/at_mram_subsystem.sv",
+     "ahead_q <= (hwdata_i[4:0] > 5'd16) ? 5'd16 : hwdata_i[4:0];",
+     "ahead_q <= hwdata_i[4:0];",
+     "READ_AHEAD takes more words than the weight port can hold"),
+    ("C2", "data", "rtl/mram_dma.sv",
+     "end else if (start_i & ~busy_o) begin",
+     "end else if (start_i) begin",
+     "a write to DMA_LEN restarts a copy that is running"),
+    ("C3", "data", "rtl/at_mram_subsystem.sv",
+     ".start_i(dma_start & ~dma_bad)",
+     ".start_i(dma_start)",
+     "the fast DMA starts a copy that leaves a memory"),
+    ("C4", "data", "rtl/at_mram_subsystem.sv",
+     "bad_q    <= nothing_there(haddr_i[24:0]);",
+     "bad_q    <= 1'b0;",
+     "every address of the window answers, as before the error counting"),
+    ("C5", "data", "rtl/at_mram_subsystem.sv",
+     "tcdm_cnt_q <= '0; err_cnt_q <= '0; wdrop_cnt_q <= '0; err_info_q <= '0;\n      end\n    end",
+     "tcdm_cnt_q <= '0; err_cnt_q <= '0; wdrop_cnt_q <= '0;\n      end\n    end",
+     "clearing the counters keeps the first error"),
+    ("C6", "data", "rtl/at_mram_subsystem.sv",
+     "if (any_err & err_irq_en_q) irq_err_q <= 1'b1;",
+     "if (any_err) irq_err_q <= 1'b1;",
+     "an error is remembered for the interrupt while that is switched off"),
+    ("C7", "data", "rtl/at_mram_subsystem.sv",
+     "if (wr_ctrl & reg_i == 13'd1) lock_q <= hwdata_i[0];",
+     "if (wr_ctrl & reg_i == 13'd1) lock_q <= hwdata_i[1];",
+     "MRAM_LOCK takes the wrong bit"),
     # -- our changes to N-EUREKA
     ("N1", "data", CTRL,
      "assign prefetch_pulse = prefetch_enable & ~prefetch_started_q;",
@@ -152,6 +181,7 @@ MUTANTS = [
 # photo after 4,000,000 (it takes 2,900,000).
 LIMIT = "SIMARGS=+max_cycles=1000000"
 TESTS = [
+    ("registers", ["check-regs", LIMIT]),
     ("layers", ["check", LIMIT]),
     ("tiles", ["check-tiles", LIMIT]),
     ("activation memory alone", ["check-tcdm"]),
