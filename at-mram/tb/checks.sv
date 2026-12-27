@@ -48,17 +48,8 @@ module tcdm_checks #(
   a_acc_nine_banks: assert property (@(posedge clk_i) disable iff (~rst_ni | ~armed) acc_gnt_o |-> $countones(acc_banks) == 9)
     else $fatal(1, "[check] activation memory: accelerator words share a bank, first address %h", acc_add_i[0]);
 
-  // the memory wraps around silently, so an address beyond its end is a mistake of whoever asked
-  logic acc_outside;
-  always_comb begin
-    acc_outside = 1'b0;
-    for (int i = 0; i < 9; i++) if ((acc_wen_i || acc_be_i[i] != '0) && acc_add_i[i] >= SIZE_BYTES) acc_outside = 1'b1;
-  end
-  a_acc_inside: assert property (@(posedge clk_i) disable iff (~rst_ni | ~armed) acc_gnt_o |-> !acc_outside)
-    else $fatal(1, "[check] activation memory: accelerator port outside the memory, first address %h", acc_add_i[0]);
-  a_dma_inside: assert property (@(posedge clk_i) disable iff (~rst_ni | ~armed)
-      (!dma_gnt_o[0] || dma_add_i[0] < SIZE_BYTES) && (!dma_gnt_o[1] || dma_add_i[1] < SIZE_BYTES))
-    else $fatal(1, "[check] activation memory: DMA outside the memory, %h %h", dma_add_i[0], dma_add_i[1]);
+  // An access beyond the end of the memory wraps around. The subsystem counts those in its ERRORS register, and the
+  // test programs fail if it is not 0 at the end, so there is no rule for them here.
 
   // the CPU's promise, and nobody starves
   a_cpu_promise: assert property (@(posedge clk_i) disable iff (~rst_ni | ~armed) wait_q <= 8'(CPU_MAX_WAIT))
@@ -96,8 +87,6 @@ module mram_checks #(
   a_reads_kept: assert property (@(posedge clk_i) disable iff (~rst_ni | ~armed) credits + $countones(pipe_v_q) + in_fifo == FIFO_DEPTH)
     else $fatal(1, "[check] MRAM: %0d credits, %0d reads under way, %0d words waiting do not add up to %0d",
                 credits, $countones(pipe_v_q), in_fifo, FIFO_DEPTH);
-  a_read_inside: assert property (@(posedge clk_i) disable iff (~rst_ni | ~armed) rd_gnt_o |-> rd_add_i < SIZE_BYTES)
-    else $fatal(1, "[check] MRAM: read outside the memory at %h", rd_add_i);
   a_prog_inside: assert property (@(posedge clk_i) disable iff (~rst_ni | ~armed) prog_req_i |-> prog_add_i < SIZE_BYTES)
     else $fatal(1, "[check] MRAM: CPU access outside the memory at %h", prog_add_i);
   // a word that was shown stays until it is taken

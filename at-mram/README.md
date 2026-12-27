@@ -699,8 +699,8 @@ from outside; the files in `rtl/` are unchanged and the FPGA scripts leave the f
 
 | Where | Rule |
 | --- | --- |
-| Activation memory | a bank serves one port per cycle; a grant needs a request; the nine words of the accelerator port lie in nine banks; no port reaches beyond the end of the memory (it would wrap around silently); the CPU never waits longer than promised; no port waits more than 4,096 cycles |
-| MRAM | credits, reads under way and words waiting always add up to 16; no read or CPU access beyond the end; a word that is shown stays until it is taken |
+| Activation memory | a bank serves one port per cycle; a grant needs a request; the nine words of the accelerator port lie in nine banks; the CPU never waits longer than promised; no port waits more than 4,096 cycles |
+| MRAM | credits, reads under way and words waiting always add up to 16; no CPU access beyond the end; a word that is shown stays until it is taken |
 | Weight port | a weight word stays until the accelerator takes it; a request that was not granted comes back for the same word |
 | MRAM read port | it changes owner only while no answer is outstanding; no answer is taken that nobody asked for |
 | Whole subsystem | a busy accelerator that touches no memory for 20,000 cycles, or a CPU access that waits that long, is reported as stuck at once instead of at the time limit |
@@ -718,6 +718,34 @@ first four layers of `make check` reach every line of `rtl/` except the second-l
 In N-EUREKA's control they never reach four things: loading the accumulators from memory before a job (`STREAMIN`),
 output without scaling (32 bit), and the wait states `UPDATEIDX_WAIT` and `NORMQUANT_SHIFT`. The driver uses none of
 them, so they are untested here, not known to be wrong.
+
+## Wrong addresses are counted
+
+Taken from Cheshire's bus-error unit and the bus errors of cv32e40p. Before, every address of the 32 MiB window
+answered: an access behind the 256 KiB of activation SRAM landed somewhere inside it, a register that does not exist
+read as 0, and nothing told the program. Now the subsystem counts these mistakes in `ERRORS` and keeps the first one
+(kind and address) in the new register `ERR_INFO` (+0x78); bit 63 of it lets an error raise the interrupt
+(`IRQ_STATUS` bit 1). Wally ignores the error line of its bus, so a counter is all that can reach the program.
+
+| Kind | Mistake | What happens |
+| ---: | --- | --- |
+| 1 | write to the locked MRAM, weight read not aligned to 32 bytes | as before: ignored and counted |
+| 2 | CPU access where nothing is: behind the activation SRAM, behind the MRAM, a register that does not exist, the unused 6 MiB | reads 0, a write is ignored |
+| 3 | queued DMA: transfer into a full queue, or of a kind its channel cannot do | as before |
+| 4 | weight read behind the end of the MRAM | counted; it still wraps around |
+| 5 | copy of the fast DMA that would leave the MRAM or the activation SRAM | the copy does not start |
+
+The first version also counted every access of the accelerator and of the queued DMA beyond the end of the activation
+SRAM. The whole photo then reported 155,768 errors, all of them intended: N-EUREKA reads the pixels around a padded
+image from before the buffer and replaces them, and the photo program uses the activation SRAM as a ring, so results
+are written across its end on purpose (`model/gen_fused.py`). Those wrap-arounds are therefore not errors. The short
+tests had not shown this; only the photo did.
+
+`sw/main.c` makes each mistake of kinds 2, 4 and 5 once and demands the right count, kind and address, unchanged
+memory, and exactly one interrupt when that is switched on. With the old wrap-around planted back into the hardware
+the test fails (7 complaints). `make check`, `check-tiles`, random timing, 10 random layers and the whole photo pass;
+the accelerator's cycle counts are unchanged. The whole photo takes 2,741,042 cycles instead of 2,737,716 (+0.1%),
+because the interrupt routine and the photo program each read one more register per job.
 
 ## Changes to third-party code
 
