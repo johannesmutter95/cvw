@@ -73,7 +73,7 @@ M = $(B)/mobilenet_$(FLOW)_$(basename $(notdir $(IMAGE)))_$(WEIGHTS)_$(DMA_WAYS)
 NET ?= small
 
 
-.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-tcdm check-photo FORCE
+.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-tcdm check-random check-photo FORCE
 #   make check        the short regression that runs on every push (.github/workflows/at-mram.yml): one layer of every
 #                     kind, each with weights from MRAM and from SRAM, every output byte compared. About a minute after the build.
 #   make check-photo  the nightly one: the trained MobileNet-V2 on one photo (scripts/fetch_model.sh fetches model and photo)
@@ -87,6 +87,7 @@ check:
 	    "KERNEL=3 PAD=1 STRIDE=2 KIN=32 KOUT=32" "SIGNED=1" "LAYOUT=vendor"; do \
 	  $(MAKE) --no-print-directory run $$a; \
 	  awk '/^==/ {h = $$0} /accelerator cycles/ {print h; print}' $(B)/run.log >> $(B)/cycles.txt; \
+	  ! grep -q "no copy finished" $(B)/run.log || { echo "at-mram check: the DMA copies must end during the job"; exit 1; }; \
 	done
 	@echo "at-mram check: all layers matched"
 ifeq ($(CYCLES_FIXED),yes)
@@ -108,6 +109,13 @@ $(B)/tcdm/Vtb_tcdm: rtl/tcdm.sv tb/tb_tcdm.sv tb/sim_jitter.sv
 	mkdir -p $(B)/tcdm
 	$(VERILATOR) --binary --timing --assert -j 0 --top-module tb_tcdm $(NOWARN) -Mdir $(B)/tcdm $(addprefix $(ROOT)/,$^) \
 	  > $(B)/tcdm/verilator.log 2>&1 || (grep -A6 -m20 Error $(B)/tcdm/verilator.log; false)
+#   make check-random  layers of random shape and options (scripts/random_layers.py): COUNT= layers from RSEED=,
+#                     RJITTER=1 gives each of them random memory timing as well. About 15 seconds a layer.
+COUNT ?= 20
+RSEED ?= 1
+RJITTER ?=
+check-random: $(B)/obj/Vtb_at_mram
+	scripts/random_layers.py --seed $(RSEED) --count $(COUNT) --pe $(PE) $(if $(RJITTER),--jitter)
 check-photo:
 	$(MAKE) --no-print-directory mobilenet IMAGE=photos/n01443537_goldfish.JPEG
 
@@ -151,7 +159,7 @@ SHELL_IF = $(abspath $(AWS))/hdk/common/shell_stable/design
 $(S)/Vcl_at_mram: rtl/*.sv aws/design/* aws/sim/* aws/host/run_f2.c config/config.vh scripts/filelist.sh patches/*.patch
 	@test -d "$(SHELL_IF)" || (echo "set AWS= to the directory of aws-fpga"; false)
 	mkdir -p $(S)
-	scripts/filelist.sh | sed 's/ [^ ]*tb_at_mram.sv//' > $(S)/files.f
+	scripts/filelist.sh | sed 's/ [^ ]*checks.sv [^ ]*tb_at_mram.sv//' > $(S)/files.f
 	$(CC) -std=gnu11 -O2 -Wall -I$(SDK_INC) -c aws/host/run_f2.c -o $(S)/host.o
 	$(VERILATOR) --cc --exe --build --assert -j 0 --top-module cl_at_mram -GCLK_DIV=$(CLK_DIV) -DAT_MRAM_FPGA -DAT_MRAM_BOOT -DSYNTHESIS \
 	  --bbox-unsup $(NOWARN) --MAKEFLAGS OPT_FAST=-O2 -Mdir $(S) -I$(SHELL_IF)/interfaces -Iaws/design -f $(S)/files.f \

@@ -22,7 +22,7 @@ case $PART in
 esac
 LIST=$("$ROOT/scripts/filelist.sh")
 INC=$(grep '^-I' <<<"$LIST" | tr ' ' '\n' | sed 's/^-I/-I /' | tr '\n' ' ')
-FILES=$(grep -v '^-I' <<<"$LIST" | tr ' ' '\n' | grep -v -e tb_at_mram -e sim_jitter | tr '\n' ' ')
+FILES=$(grep -v '^-I' <<<"$LIST" | tr ' ' '\n' | grep -v -e tb_at_mram -e sim_jitter -e checks.sv | tr '\n' ' ')
 # synth_xilinx without its resource sharing step, which takes very long on the accelerator
 SYNTH="synth_xilinx -family xcup -uram -noiopad -noclkbuf -flatten -top part"
 RUN=$OUT/$PART$PE.ys; LOG=$OUT/$PART$PE.log

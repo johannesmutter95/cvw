@@ -6,12 +6,12 @@
 //   0x400000  MRAM programming / readback window, 4 MiB
 //   0x800000  N-EUREKA registers
 //   0x810000  control registers:
-//     +0x00 IRQ_STATUS   bit 0 = job done, write 1 to clear
+//     +0x00 IRQ_STATUS   bit 0 = job done, bit 1 = an error was counted; write 1 to a bit to clear it
 //     +0x08 MRAM_LOCK    bit 0 = write-protect the MRAM
 //     +0x10 BUSY_CYCLES  cycles N-EUREKA was busy, write clears all counters
 //     +0x18 WEIGHT_READS 256-bit words read from MRAM by N-EUREKA
 //     +0x20 TCDM_ACCESSES accelerator accesses on the activation port
-//     +0x28 ERRORS       MRAM protocol errors (write while locked, misaligned weight read)
+//     +0x28 ERRORS       mistakes of the software, counted (one per cycle at most): see ERR_INFO for the kinds
 //     +0x30 DMA_SRC      MRAM offset    \
 //     +0x38 DMA_DST      SRAM offset     } multiples of 32 bytes
 //     +0x40 DMA_LEN      bytes; a write starts the copy, a read returns 1 while it runs
@@ -21,6 +21,25 @@
 //     +0x60 L2DMA_DONE   transfers completed since reset, {channel 1, channel 0}
 //     +0x68 READ_AHEAD   MRAM words the weight port reads ahead, 0 to 16; 8 after reset, 0 switches it off
 //     +0x70 WEIGHT_DROPS weight reads from the MRAM that were read ahead and not used (included in WEIGHT_READS)
+//     +0x78 ERR_INFO     the first error since the counters were cleared: bits 35:32 kind, bits 31:0 address
+//                          1 write to the locked MRAM, or weight read not aligned to 32 bytes
+//                          2 CPU access to an address of the window where nothing is (reads 0, write ignored)
+//                          3 second-level DMA: transfer pushed into a full queue, or of a kind its channel cannot do
+//                          4 weight read beyond the end of the MRAM (it wraps around)
+//                          5 copy of the fast DMA that would leave the MRAM or the activation SRAM (it does not start)
+//                        bit 63 (read and write): 1 = an error also raises the interrupt, IRQ_STATUS bit 1, write 1 to clear
+//     +0x80 FEATURES     read only, what this hardware is:
+//                          bits  7:0   rows of processing elements      bits 15:8   columns
+//                          bits 20:16  most MRAM words READ_AHEAD takes (16)
+//                          bit  24     weights may be stored signed (CONFIG0 bits 27 and 28)
+//                          bit  25     early input loading (CONFIG0 bit 29)
+//                          bit  26     built for an FPGA (AT_MRAM_FPGA)
+//                          bits 39:32  version of this register map (1)
+//                          bits 47:40  log2 of the activation SRAM in bytes (18)   bits 55:48  of the MRAM (22)
+//                          bits 63:56  0xA7, so that a program can tell the register is there
+// The CPU cannot reach beyond a memory without being counted. The accelerator can, on purpose: its addresses in the
+// activation SRAM wrap around at the end, which the photo program uses as a ring (model/gen_fused.py), and for a padded
+// layer it reads from before the buffer. Wally ignores the error response of its bus, so hresp_o stays 0.
 // The 16 MiB above the window, if Wally's configuration maps them (AT_MRAM_BOOT), show the MRAM only, as cacheable memory.
 // Wally can start from there: it does not fetch instructions from the uncached window.
 //
@@ -56,25 +75,45 @@ module at_mram_subsystem #(
 
   typedef enum logic [1:0] {R_TCDM, R_MRAM, R_ACC, R_CTRL} region_e;
   typedef enum logic [1:0] {S_IDLE, S_REQ, S_RESP} state_e;
+  localparam int unsigned TCDM_BYTES = 256*1024;
+  localparam int unsigned MRAM_BYTES = 4*1024*1024;
+  localparam int unsigned LAST_REG   = 16;          // index (offset/8) of the last control register
+
+`ifdef AT_MRAM_FPGA
+  localparam logic IS_FPGA = 1'b1;
+`else
+  localparam logic IS_FPGA = 1'b0;
+`endif
+  localparam logic [63:0] FEATURES = {8'hA7, 8'($clog2(MRAM_BYTES)), 8'($clog2(TCDM_BYTES)), 8'd1, 5'b0, IS_FPGA, 2'b11, 3'b0, 5'd16, 8'(PE_W), 8'(PE_H)};
+
+  // Is anything at this address of the window? The two words at 0x9FFFF0 belong to the console outside.
+  function automatic logic nothing_there(input logic [24:0] a);
+    if (a[24])                  return a[23:22] != 2'b00;                         // MRAM as cacheable memory: 4 MiB
+    if (a[23:4] == 20'h9FFFF)   return 1'b0;
+    if (a[23])                  return (a[22:17] != '0) | (a[16] & (a[15:3] > 13'(LAST_REG)));
+    if (a[22])                  return 1'b0;                                      // MRAM window: 4 MiB
+    return a[21:0] >= 22'(TCDM_BYTES);
+  endfunction
 
   // ---------------- AHB front end: one transfer at a time ----------------
   state_e      state_q;
   region_e     region_q;
   logic [23:0] add_q;
-  logic        we_q;
+  logic        we_q, bad_q;
   logic        start, gnt;
   logic [63:0] rdata;
   assign start = hsel_i & hready_i & htrans_i[1];
 
   always_ff @(posedge clk_i or negedge rst_ni)
     if (~rst_ni) begin
-      state_q <= S_IDLE; region_q <= R_TCDM; add_q <= '0; we_q <= 1'b0;
+      state_q <= S_IDLE; region_q <= R_TCDM; add_q <= '0; we_q <= 1'b0; bad_q <= 1'b0;
     end else case (state_q)
       S_REQ:   if (gnt) state_q <= S_RESP;
       default: if (start) begin
                  state_q  <= S_REQ;
                  add_q    <= haddr_i[23:0];
                  we_q     <= hwrite_i;
+                 bad_q    <= nothing_there(haddr_i[24:0]);
                  region_q <= haddr_i[24] ? R_MRAM : haddr_i[23] ? (haddr_i[16] ? R_CTRL : R_ACC) : (haddr_i[22] ? R_MRAM : R_TCDM);
                end else state_q <= S_IDLE;
     endcase
@@ -82,10 +121,10 @@ module at_mram_subsystem #(
   assign hresp_o     = 1'b0;
 
   logic req_tcdm, req_mram, req_acc, req_ctrl;
-  assign req_tcdm = (state_q == S_REQ) & (region_q == R_TCDM);
-  assign req_mram = (state_q == S_REQ) & (region_q == R_MRAM);
-  assign req_acc  = (state_q == S_REQ) & (region_q == R_ACC);
-  assign req_ctrl = (state_q == S_REQ) & (region_q == R_CTRL);
+  assign req_tcdm = (state_q == S_REQ) & (region_q == R_TCDM) & ~bad_q;
+  assign req_mram = (state_q == S_REQ) & (region_q == R_MRAM) & ~bad_q;
+  assign req_acc  = (state_q == S_REQ) & (region_q == R_ACC) & ~bad_q;
+  assign req_ctrl = (state_q == S_REQ) & (region_q == R_CTRL) & ~bad_q;
 
   // ---------------- accelerator ----------------
   localparam int unsigned MP = 9;
@@ -126,10 +165,10 @@ module at_mram_subsystem #(
 
   // ---------------- DMA: MRAM to activation SRAM ----------------
   logic [31:0] dma_src_q, dma_dst_q;
-  logic        dma_start, dma_busy, d_rd_req, d_rd_gnt, d_rd_valid, d_wr_req, d_wr_gnt;
+  logic        dma_start, dma_bad, dma_busy, d_rd_req, d_rd_gnt, d_rd_valid, d_wr_req, d_wr_gnt;
   logic [31:0] d_rd_add, d_wr_add;
   mram_dma i_dma (
-    .clk_i, .rst_ni, .start_i(dma_start), .src_i(dma_src_q), .dst_i(dma_dst_q), .len_i(hwdata_i[31:0]),
+    .clk_i, .rst_ni, .start_i(dma_start & ~dma_bad), .src_i(dma_src_q), .dst_i(dma_dst_q), .len_i(hwdata_i[31:0]),
     .busy_o(dma_busy), .rd_req_o(d_rd_req), .rd_gnt_i(d_rd_gnt), .rd_add_o(d_rd_add), .rd_valid_i(d_rd_valid),
     .wr_req_o(d_wr_req), .wr_gnt_i(d_wr_gnt), .wr_add_o(d_wr_add)
   );
@@ -192,7 +231,7 @@ module at_mram_subsystem #(
   logic        cpu_t_gnt, mram_done, mram_err, lock_q;
   logic [63:0] cpu_t_rdata, mram_rdata;
 
-  tcdm i_tcdm (
+  tcdm #(.SIZE_BYTES(TCDM_BYTES)) i_tcdm (
     .clk_i, .rst_ni,
     .acc_req_i(sel_dma ? d_wr_req : t_req[0]), .acc_gnt_o(s_gnt), .acc_add_i(sel_dma ? d_add : t_add),
     .acc_wen_i(sel_dma ? 1'b0 : t_wen[0]), .acc_be_i(sel_dma ? {4'h0, 32'hFFFFFFFF} : t_be),
@@ -203,7 +242,7 @@ module at_mram_subsystem #(
     .dma_wdata_i(l2_l1_wdata), .dma_rdata_o(l2_l1_rdata)
   );
 
-  mram_model i_mram (
+  mram_model #(.SIZE_BYTES(MRAM_BYTES)) i_mram (
     .clk_i, .rst_ni,
     .rd_req_i(mr_req), .rd_gnt_o(mr_gnt), .rd_add_i(mr_add), .rd_valid_o(mr_valid),
     .rd_data_o(m_data), .rd_ready_i(mr_ready),
@@ -215,59 +254,85 @@ module at_mram_subsystem #(
   assign host_rdata_o = host_l2_i ? host_l2_rdata : mram_rdata;
 
   // ---------------- control registers and counters ----------------
-  logic        irq_q;
+  logic        irq_q, irq_err_q, err_irq_en_q;
   logic [63:0] busy_cnt_q, wread_cnt_q, tcdm_cnt_q, err_cnt_q, wdrop_cnt_q;
+  logic [35:0] err_info_q;
   logic        wr_ctrl;
+  logic [12:0] reg_i;
+  assign reg_i   = add_q[15:3];
   assign wr_ctrl = req_ctrl & we_q;
-  assign irq_o   = irq_q;
-  assign dma_start = wr_ctrl & add_q[6:3] == 4'd8;
-  assign l2_push   = wr_ctrl & add_q[6:3] == 4'd11;
+  assign irq_o   = irq_q | (irq_err_q & err_irq_en_q);
+  assign dma_start = wr_ctrl & reg_i == 13'd8;
+  assign l2_push   = wr_ctrl & reg_i == 13'd11;
+
+  // ---- mistakes of the software: counted, and the first one kept ----
+  logic        cpu_err, w_err, dma_err, any_err;
+  logic [35:0] err_info;
+  assign cpu_err = (state_q == S_REQ) & bad_q;
+  assign w_err   = w_gnt & (w_add[0] >= MRAM_BYTES);
+  assign dma_bad = ({1'b0, dma_src_q} + {1'b0, hwdata_i[31:0]} > 33'(MRAM_BYTES)) | ({1'b0, dma_dst_q} + {1'b0, hwdata_i[31:0]} > 33'(TCDM_BYTES));
+  assign dma_err = dma_start & ~dma_busy & dma_bad;   // the queued DMA may wrap around in the activation SRAM, like the accelerator
+  assign any_err = mram_err | cpu_err | l2_err | w_err | dma_err;
+  always_comb
+    if      (cpu_err)  err_info = {4'd2, 8'b0, add_q};
+    else if (mram_err) err_info = {4'd1, req_mram ? {10'b0, add_q[21:0]} : mr_add};
+    else if (l2_err)   err_info = {4'd3, l2_addr_q[31:0]};
+    else if (w_err)    err_info = {4'd4, w_add[0]};
+    else               err_info = {4'd5, dma_dst_q};
+
   always_ff @(posedge clk_i or negedge rst_ni)
     if (~rst_ni) begin
       irq_q <= 1'b0; lock_q <= 1'b0; dma_src_q <= '0; dma_dst_q <= '0; l2_addr_q <= '0; l2_row_q <= '0;
       busy_cnt_q <= '0; wread_cnt_q <= '0; tcdm_cnt_q <= '0; err_cnt_q <= '0; wdrop_cnt_q <= '0; ahead_q <= 5'd8;
+      irq_err_q <= 1'b0; err_irq_en_q <= 1'b0; err_info_q <= '0;
     end else begin
-      if (wr_ctrl & add_q[6:3] == 4'd0 & hwdata_i[0]) irq_q <= 1'b0;
+      if (wr_ctrl & reg_i == 13'd0 & hwdata_i[0]) irq_q <= 1'b0;
+      if (wr_ctrl & reg_i == 13'd0 & hwdata_i[1]) irq_err_q <= 1'b0;
       if (evt[0][0]) irq_q <= 1'b1;
-      if (wr_ctrl & add_q[6:3] == 4'd1) lock_q <= hwdata_i[0];
-      if (wr_ctrl & add_q[6:3] == 4'd6) dma_src_q <= hwdata_i[31:0];
-      if (wr_ctrl & add_q[6:3] == 4'd7) dma_dst_q <= hwdata_i[31:0];
-      if (wr_ctrl & add_q[6:3] == 4'd9) l2_addr_q <= hwdata_i;
-      if (wr_ctrl & add_q[6:3] == 4'd10) l2_row_q <= hwdata_i;
-      if (wr_ctrl & add_q[6:3] == 4'd13) ahead_q <= (hwdata_i[4:0] > 5'd16) ? 5'd16 : hwdata_i[4:0];
+      if (any_err & err_irq_en_q) irq_err_q <= 1'b1;
+      if (wr_ctrl & reg_i == 13'd1) lock_q <= hwdata_i[0];
+      if (wr_ctrl & reg_i == 13'd6) dma_src_q <= hwdata_i[31:0];
+      if (wr_ctrl & reg_i == 13'd7) dma_dst_q <= hwdata_i[31:0];
+      if (wr_ctrl & reg_i == 13'd9) l2_addr_q <= hwdata_i;
+      if (wr_ctrl & reg_i == 13'd10) l2_row_q <= hwdata_i;
+      if (wr_ctrl & reg_i == 13'd13) ahead_q <= (hwdata_i[4:0] > 5'd16) ? 5'd16 : hwdata_i[4:0];
+      if (wr_ctrl & reg_i == 13'd15) err_irq_en_q <= hwdata_i[63];
       busy_cnt_q  <= busy_cnt_q  + 64'(busy);
       wread_cnt_q <= wread_cnt_q + 64'(m_gnt);
       tcdm_cnt_q  <= tcdm_cnt_q  + 64'(t_gnt);
-      err_cnt_q   <= err_cnt_q   + 64'(mram_err | l2_err);
+      err_cnt_q   <= err_cnt_q   + 64'(any_err);
       wdrop_cnt_q <= wdrop_cnt_q + 64'(w_drop);
-      if (wr_ctrl & add_q[6:3] == 4'd2) begin
-        busy_cnt_q <= '0; wread_cnt_q <= '0; tcdm_cnt_q <= '0; err_cnt_q <= '0; wdrop_cnt_q <= '0;
+      if (any_err & (err_info_q[35:32] == 4'd0)) err_info_q <= err_info;
+      if (wr_ctrl & reg_i == 13'd2) begin
+        busy_cnt_q <= '0; wread_cnt_q <= '0; tcdm_cnt_q <= '0; err_cnt_q <= '0; wdrop_cnt_q <= '0; err_info_q <= '0;
       end
     end
 
   // ---------------- response ----------------
   logic [63:0] ctrl_rdata, hold_q;
-  always_comb case (add_q[6:3])
-    4'd0:    ctrl_rdata = 64'(irq_q);
-    4'd1:    ctrl_rdata = 64'(lock_q);
-    4'd2:    ctrl_rdata = busy_cnt_q;
-    4'd3:    ctrl_rdata = wread_cnt_q;
-    4'd4:    ctrl_rdata = tcdm_cnt_q;
-    4'd5:    ctrl_rdata = err_cnt_q;
-    4'd6:    ctrl_rdata = 64'(dma_src_q);
-    4'd7:    ctrl_rdata = 64'(dma_dst_q);
-    4'd8:    ctrl_rdata = 64'(dma_busy);
-    4'd12:   ctrl_rdata = l2_done;
-    4'd13:   ctrl_rdata = 64'(ahead_q);
-    4'd14:   ctrl_rdata = wdrop_cnt_q;
+  always_comb case (reg_i)
+    13'd0:   ctrl_rdata = 64'({irq_err_q, irq_q});
+    13'd1:   ctrl_rdata = 64'(lock_q);
+    13'd2:   ctrl_rdata = busy_cnt_q;
+    13'd3:   ctrl_rdata = wread_cnt_q;
+    13'd4:   ctrl_rdata = tcdm_cnt_q;
+    13'd5:   ctrl_rdata = err_cnt_q;
+    13'd6:   ctrl_rdata = 64'(dma_src_q);
+    13'd7:   ctrl_rdata = 64'(dma_dst_q);
+    13'd8:   ctrl_rdata = 64'(dma_busy);
+    13'd12:  ctrl_rdata = l2_done;
+    13'd13:  ctrl_rdata = 64'(ahead_q);
+    13'd14:  ctrl_rdata = wdrop_cnt_q;
+    13'd15:  ctrl_rdata = {err_irq_en_q, 27'b0, err_info_q};
+    13'd16:  ctrl_rdata = FEATURES;
     default: ctrl_rdata = '0;
   endcase
-  always_ff @(posedge clk_i) hold_q <= (region_q == R_MRAM) ? mram_rdata : ctrl_rdata;
+  always_ff @(posedge clk_i) hold_q <= bad_q ? '0 : (region_q == R_MRAM) ? mram_rdata : ctrl_rdata;
 
-  assign gnt = req_ctrl | (req_tcdm & cpu_t_gnt) | (req_acc & acc_gnt) | (req_mram & mram_done);
+  assign gnt = req_ctrl | (req_tcdm & cpu_t_gnt) | (req_acc & acc_gnt) | (req_mram & mram_done) | cpu_err;
   always_comb case (region_q)
-    R_TCDM:  rdata = cpu_t_rdata;
-    R_ACC:   rdata = {acc_rdata, acc_rdata};
+    R_TCDM:  rdata = bad_q ? '0 : cpu_t_rdata;
+    R_ACC:   rdata = bad_q ? '0 : {acc_rdata, acc_rdata};
     default: rdata = hold_q;
   endcase
   assign hrdata_o = rdata;   // state S_RESP; valid for exactly the cycle hreadyout_o rises

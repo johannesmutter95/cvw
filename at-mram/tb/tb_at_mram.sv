@@ -74,6 +74,8 @@ module tb_at_mram #(parameter int unsigned PE = 4);
           $display("[tb] second-level SRAM: %0d of %0d words differ from the reference", bad, L2_WORDS);
           if (bad != 0) $fatal(1, "[tb] FAIL");
         end
+        if (sub.i_checks.withdrawn != 0)
+          $display("[tb] note: the accelerator took back %0d weight requests before they were granted", sub.i_checks.withdrawn);
         $display("[tb] PASS");
         $finish;
       end

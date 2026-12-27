@@ -88,7 +88,9 @@ static int experiment_dma(uint32_t first, uint32_t expect_reads) {
   kv("  copies checked          ", copies - first);
   kv("  of which finished during the job ", during);
   kv("  wrong bytes in the copies ", e);
-  if (!during) { puts_("  no copy finished while the accelerator was busy\n"); e++; }
+  // A small layer can be over before the first copy ends; then this part tested nothing. `make check` refuses that
+  // for its own layers, a random layer may be that small.
+  if (!during) puts_("  no copy finished while the accelerator was busy\n");
   return e;
 }
 
@@ -101,11 +103,12 @@ static int experiment_cpu(uint32_t expect_reads) {
   clear_output();
   start_layer(&layer, M_WEIGHT, FROM_MRAM | PREFETCH | (L_SIGNED ? SIGNED_W : 0));
   while (!done) {
-    uint32_t i = n++ % (sizeof(l_input) / 8);
+    uint32_t words = sizeof(l_input) / 8, i = words ? n % words : 0;   // an input under 8 bytes is read, not compared
+    n++;
     __asm__ volatile("csrc mstatus, 8");           // keep the interrupt at the end of the job out of the measurement
     uint64_t t0 = cycle(), v = R64(TCDM + A_IN + 8*i), t = cycle() - t0;
     __asm__ volatile("csrs mstatus, 8");
-    e += v != ((const uint64_t *)l_input)[i];
+    if (words) e += v != ((const uint64_t *)l_input)[i];
     if (t > worst) worst = t;
   }
   wait_layer();
@@ -129,6 +132,51 @@ static int experiment_moved(uint32_t used, uint32_t expect_reads) {
   return finish("weights rewritten where the last job stopped reading", expect_reads);
 }
 #endif
+
+// Wrong addresses. Each of these mistakes must be counted, with its kind and address kept, and must leave the
+// memories as they were.
+static int expect_error(const char *what, uint32_t kind, uint32_t address) {
+  uint64_t n = ERRORS, info = ERR_INFO;
+  BUSY_CYCLES = 0;                               // clears the counters and the kept error
+  if (n == 1 && ERR_KIND(info) == kind && (uint32_t)info == address && ERRORS == 0 && ERR_INFO == 0) return 0;
+  puts_("  not reported: "); puts_(what); kv(", errors ", n); kv("    kind ", ERR_KIND(info)); kv("    address ", (uint32_t)info);
+  return 1;
+}
+static int experiment_errors(void) {
+  int e = 0;
+  uint64_t first = R64(TCDM), sram = 256 * 1024;
+  BUSY_CYCLES = 0;
+  e += R64(TCDM + sram) != 0;                                   // behind the activation SRAM: reads 0 ...
+  e += expect_error("CPU read behind the activation SRAM", 2, sram);
+  R64(TCDM + sram) = ~first;                                    // ... and a write changes nothing
+  e += expect_error("CPU write behind the activation SRAM", 2, sram);
+  e += R64(TCDM) != first;
+  e += R64(CTRL + 0x88) != 0;
+  e += expect_error("read of a control register that does not exist", 2, 0x810088);
+  e += R64(WIN + 0xA00000) != 0;
+  e += expect_error("read between the registers and the end of the window", 2, 0xA00000);
+  dma_start(sram - 32, M_WEIGHT, 64);                           // would end 32 bytes behind the SRAM
+  e += DMA_LEN != 0;                                            // it must not have started
+  e += expect_error("DMA copy that leaves the activation SRAM", 5, sram - 32);
+  dma_start(0, 4 * 1024 * 1024 - 32, 64);
+  e += DMA_LEN != 0;
+  e += expect_error("DMA copy that leaves the MRAM", 5, 0);
+  e += R64(TCDM) != first;
+  // with the interrupt switched on, one error is one interrupt
+  ERR_INFO = ERR_IRQ;
+  (void)R64(TCDM + sram);
+  for (volatile int i = 0; i < 50; i++);
+  ERR_INFO = 0;
+  if (error_irqs != 1) { kv("  interrupts for one error: ", error_irqs); e++; }
+  e += expect_error("CPU read with the error interrupt on", 2, sram);
+  // the accelerator: a job whose weights lie behind the MRAM. (Its addresses in the activation SRAM may wrap around.)
+  run_layer(&layer, 4 * 1024 * 1024, FROM_MRAM | PREFETCH | (L_SIGNED ? SIGNED_W : 0));
+  uint64_t n = ERRORS, info = ERR_INFO;
+  if (!n || ERR_KIND(info) != 4 || (uint32_t)info != 4 * 1024 * 1024) { kv("  weights behind the MRAM not reported, errors ", n); e++; }
+  puts_("== wrong addresses\n");
+  kv("  mistakes not reported or not harmless ", e);
+  return e;
+}
 
 #ifdef CPU_REFERENCE
 static uint8_t cpu_out[sizeof(l_golden)];
@@ -161,6 +209,10 @@ static int cpu_reference(void) {
 int main(void) {
   int fail = 0;
   platform_init();
+  if (L_SIGNED) check_features(F_SIGNED);
+  if (F_AHEAD(FEATURES) != 16 || (FEATURES >> 40 & 255) != 18 || (FEATURES >> 48 & 255) != 22) { puts_("feature register: wrong sizes\n"); fail++; }
+  FEATURES = 0;                                  // read only: a write changes nothing
+  if (F_MAGIC(FEATURES) != 0xA7) { puts_("feature register changed by a write\n"); fail++; }
 #ifdef AHEAD
   READ_AHEAD = AHEAD;   // make ... AHEAD=0 switches the read-ahead of weights off
 #endif
@@ -207,5 +259,6 @@ int main(void) {
 #ifdef CPU_REFERENCE
   fail += cpu_reference();
 #endif
+  fail += experiment_errors();
   return fail;
 }
