@@ -1,0 +1,86 @@
+mkdir -p build/pe6
+scripts/filelist.sh > build/pe6/files.f
+python3 model/gen_fused.py  --model deps/mobilenet_v2_1.0_224_quant.tflite --image photos/n01443537_goldfish.JPEG --weights mram --dma-ways 1 --pe 6 --dir build/pe6/mobilenet_fused_n01443537_goldfish_mram_1
+layers 1 to 3: 24 rows at a time, input starts 3 jobs early
+layers 4 to 6: 12 rows at a time, input starts 1 jobs early
+layers 7 to 10: 12 rows at a time, input starts 4 jobs early
+layers 11 to 13: 24 rows at a time, input starts 1 jobs early
+MobileNet-V2, weights mram: 65 layers, 126 jobs, 3703168 bytes of MRAM, 786560 bytes of L2; DMA moves 1272624 bytes of activations and parameters, 0 bytes of weights
+expected answer: class 2 (248), 1 (173), 398 (141), 394 (138), 393 (127)
+  -DTWO_WAY=0 -Ibuild/pe6/mobilenet_fused_n01443537_goldfish_mram_1 -Isw -Wl,--defsym=_stack_top=0x80100000  -T sw/link.ld sw/crt0.S sw/fused.c -o build/pe6/mobilenet_fused_n01443537_goldfish_mram_1/fused.elf
+rm build/pe6/mobilenet_fused_n01443537_goldfish_mram_1/fused.elf
+  layer 1: 143244 cycles, accelerator busy 132903, waiting 5833, 3x3 stride 1, 112x112, 16 to 32 (2x2 pixel blocks)
+  layer 2: 54392 cycles, accelerator busy 50170, waiting 115, 3x3 depthwise stride 1, 112x112, 32 to 32
+  layer 3: 42413 cycles, accelerator busy 37907, waiting 115, 1x1 stride 1, 112x112, 32 to 16
+  layer 4: 141998 cycles, accelerator busy 122558, waiting 11407, 1x1 stride 1, 112x112, 16 to 96
+  layer 5: 150940 cycles, accelerator busy 142670, waiting 230, 3x3 depthwise stride 2, 56x56, 96 to 96
+  layer 6: 29964 cycles, accelerator busy 21189, waiting 220, 1x1 stride 1, 56x56, 96 to 24
+  layer 7: 58728 cycles, accelerator busy 54565, waiting 115, 1x1 stride 1, 56x56, 24 to 144
+  layer 8: 71875 cycles, accelerator busy 67665, waiting 124, 3x3 depthwise stride 1, 56x56, 144 to 144
+  layer 9: 33981 cycles, accelerator busy 29810, waiting 125, 1x1 stride 1, 56x56, 144 to 24
+  layer 10: 20111 cycles, accelerator busy 15710, waiting 105, addition as 1x1 stride 1, 56x56, 48 to 24
+  layer 11: 61241 cycles, accelerator busy 54459, waiting 4362, 1x1 stride 1, 56x56, 24 to 144
+  layer 12: 66612 cycles, accelerator busy 64099, waiting 73, 3x3 depthwise stride 2, 28x28, 144 to 144
+  layer 13: 10403 cycles, accelerator busy 7727, waiting 63, 1x1 stride 1, 28x28, 144 to 32
+  layer 14: 24175 cycles, accelerator busy 16617, waiting 6750, 1x1 stride 1, 28x28, 32 to 192
+  layer 15: 21312 cycles, accelerator busy 20482, waiting 21, 3x3 depthwise stride 1, 28x28, 192 to 192
+  layer 16: 9604 cycles, accelerator busy 8770, waiting 21, 1x1 stride 1, 28x28, 192 to 32
+  layer 17: 4897 cycles, accelerator busy 4075, waiting 21, addition as 1x1 stride 1, 28x28, 64 to 32
+  layer 18: 17450 cycles, accelerator busy 16617, waiting 21, 1x1 stride 1, 28x28, 32 to 192
+  layer 19: 21324 cycles, accelerator busy 20486, waiting 31, 3x3 depthwise stride 1, 28x28, 192 to 192
+  layer 20: 9592 cycles, accelerator busy 8770, waiting 21, 1x1 stride 1, 28x28, 192 to 32
+  layer 21: 4896 cycles, accelerator busy 4074, waiting 21, addition as 1x1 stride 1, 28x28, 64 to 32
+  layer 22: 17439 cycles, accelerator busy 16616, waiting 21, 1x1 stride 1, 28x28, 32 to 192
+  layer 23: 20286 cycles, accelerator busy 19433, waiting 21, 3x3 depthwise stride 2, 14x14, 192 to 192
+  layer 24: 7088 cycles, accelerator busy 6266, waiting 21, 1x1 stride 1, 14x14, 192 to 64
+  layer 25: 17720 cycles, accelerator busy 16879, waiting 40, 1x1 stride 1, 14x14, 64 to 384
+  layer 26: 14913 cycles, accelerator busy 14059, waiting 21, 3x3 depthwise stride 1, 14x14, 384 to 384
+  layer 27: 12138 cycles, accelerator busy 11305, waiting 21, 1x1 stride 1, 14x14, 384 to 64
+  layer 28: 5391 cycles, accelerator busy 4568, waiting 21, addition as 1x1 stride 1, 14x14, 128 to 64
+  layer 29: 17702 cycles, accelerator busy 16879, waiting 21, 1x1 stride 1, 14x14, 64 to 384
+  layer 30: 14883 cycles, accelerator busy 14057, waiting 31, 3x3 depthwise stride 1, 14x14, 384 to 384
+  layer 31: 12128 cycles, accelerator busy 11305, waiting 21, 1x1 stride 1, 14x14, 384 to 64
+  layer 32: 5391 cycles, accelerator busy 4568, waiting 21, addition as 1x1 stride 1, 14x14, 128 to 64
+  layer 33: 17702 cycles, accelerator busy 16879, waiting 21, 1x1 stride 1, 14x14, 64 to 384
+  layer 34: 14892 cycles, accelerator busy 14056, waiting 21, 3x3 depthwise stride 1, 14x14, 384 to 384
+  layer 35: 12138 cycles, accelerator busy 11305, waiting 31, 1x1 stride 1, 14x14, 384 to 64
+  layer 36: 5390 cycles, accelerator busy 4568, waiting 21, addition as 1x1 stride 1, 14x14, 128 to 64
+  layer 37: 17702 cycles, accelerator busy 16879, waiting 21, 1x1 stride 1, 14x14, 64 to 384
+  layer 38: 14891 cycles, accelerator busy 14065, waiting 21, 3x3 depthwise stride 1, 14x14, 384 to 384
+  layer 39: 17834 cycles, accelerator busy 17001, waiting 21, 1x1 stride 1, 14x14, 384 to 96
+  layer 40: 33735 cycles, accelerator busy 32922, waiting 21, 1x1 stride 1, 14x14, 96 to 576
+  layer 41: 21893 cycles, accelerator busy 21067, waiting 31, 3x3 depthwise stride 1, 14x14, 576 to 576
+  layer 42: 25388 cycles, accelerator busy 24555, waiting 21, 1x1 stride 1, 14x14, 576 to 96
+  layer 43: 10223 cycles, accelerator busy 9381, waiting 21, addition as 1x1 stride 1, 14x14, 192 to 96
+  layer 44: 33745 cycles, accelerator busy 32922, waiting 21, 1x1 stride 1, 14x14, 96 to 576
+  layer 45: 21898 cycles, accelerator busy 21072, waiting 21, 3x3 depthwise stride 1, 14x14, 576 to 576
+  layer 46: 25378 cycles, accelerator busy 24555, waiting 31, 1x1 stride 1, 14x14, 576 to 96
+  layer 47: 10198 cycles, accelerator busy 9376, waiting 21, addition as 1x1 stride 1, 14x14, 192 to 96
+  layer 48: 33721 cycles, accelerator busy 32898, waiting 21, 1x1 stride 1, 14x14, 96 to 576
+  layer 49: 20764 cycles, accelerator busy 19938, waiting 21, 3x3 depthwise stride 2, 7x7, 576 to 576
+  layer 50: 19022 cycles, accelerator busy 18189, waiting 21, 1x1 stride 1, 7x7, 576 to 160
+  layer 51: 35794 cycles, accelerator busy 34961, waiting 31, 1x1 stride 1, 7x7, 160 to 960
+  layer 52: 15483 cycles, accelerator busy 14647, waiting 21, 3x3 depthwise stride 1, 7x7, 960 to 960
+  layer 53: 30183 cycles, accelerator busy 29360, waiting 21, 1x1 stride 1, 7x7, 960 to 160
+  layer 54: 11481 cycles, accelerator busy 10658, waiting 21, addition as 1x1 stride 1, 7x7, 320 to 160
+  layer 55: 35794 cycles, accelerator busy 34961, waiting 21, 1x1 stride 1, 7x7, 160 to 960
+  layer 56: 15463 cycles, accelerator busy 14647, waiting 21, 3x3 depthwise stride 1, 7x7, 960 to 960
+  layer 57: 30183 cycles, accelerator busy 29360, waiting 31, 1x1 stride 1, 7x7, 960 to 160
+  layer 58: 11489 cycles, accelerator busy 10656, waiting 21, addition as 1x1 stride 1, 7x7, 320 to 160
+  layer 59: 35747 cycles, accelerator busy 34914, waiting 21, 1x1 stride 1, 7x7, 160 to 960
+  layer 60: 15504 cycles, accelerator busy 14668, waiting 21, 3x3 depthwise stride 1, 7x7, 960 to 960
+  layer 61: 59643 cycles, accelerator busy 58820, waiting 21, 1x1 stride 1, 7x7, 960 to 320
+  layer 62: 85054 cycles, accelerator busy 84231, waiting 31, 1x1 stride 1, 7x7, 320 to 1280
+  layer 63: 20463 cycles, accelerator busy 19637, waiting 21, average pooling as 3x3 depthwise stride 1, 7x7, 1280 to 1280
+  layer 64: 5133 cycles, accelerator busy 4301, waiting 21, average pooling as 3x3 depthwise stride 1, 1x1, 1280 to 1280
+  layer 65: 62375 cycles, accelerator busy 61489, waiting 21, 1x1 stride 1, 1x1, 1280 to 1008
+  block cycles            1970677
+  of which accelerator    1836196
+  of which waiting for DMA before a job 30807
+  256-bit reads from MRAM 690268
+  of which read ahead and not used 15032
+  accelerator SRAM accesses 1258448
+answer: class 2 (248), 1 (173), 398 (141), 394 (138), 393 (127)
+[tb] program exit code 0 after 2092838 cycles
+[tb] second-level SRAM: 0 of 262144 words differ from the reference
+[tb] PASS

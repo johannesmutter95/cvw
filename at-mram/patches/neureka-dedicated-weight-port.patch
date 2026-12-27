@@ -1,0 +1,467 @@
+diff --git a/rtl/ctrl/neureka_ctrl.sv b/rtl/ctrl/neureka_ctrl.sv
+index 466b3ce..59ca32b 100644
+--- a/rtl/ctrl/neureka_ctrl.sv
++++ b/rtl/ctrl/neureka_ctrl.sv
+@@ -317,7 +317,10 @@ module neureka_ctrl #(
+                                                config_.filter_mode == NEUREKA_FILTER_MODE_3X3    ? NEUREKA_TP_OUT*config_.subtile_nb_ki*config_.weight_bits * 3*3 * (NEUREKA_TP_IN/8) : // this uses a non-static multiplier, consider moving it to an own register
+                                                NEUREKA_TP_OUT*config_.subtile_nb_ki*config_.weight_bits * (NEUREKA_TP_IN/8);        // this uses a non-static multiplier, consider moving it to an own register
+ 
+-  assign config_.uloop_iter.weights_kim_iter = config_.filter_mode == NEUREKA_FILTER_MODE_1X1 ? config_.weight_bits * (NEUREKA_TP_IN/8) :
++  // A non-zero d2 weight stride (unused by the address generator) overrides the distance between input-channel
++  // groups, so that weights can be stored in the order in which they are read.
++  assign config_.uloop_iter.weights_kim_iter = config_.weights_d2_stride != '0 ? config_.weights_d2_stride :
++                                               config_.filter_mode == NEUREKA_FILTER_MODE_1X1 ? config_.weight_bits * (NEUREKA_TP_IN/8) :
+                                                                                              config_.weight_bits * 3*3 * (NEUREKA_TP_IN/8);
+ 
+   /* 
+@@ -683,20 +686,21 @@ module neureka_ctrl #(
+   assign ctrl_streamer.norm_source_ctrl.addressgen_ctrl.dim_enable_1h =  2;
+ 
+ 
+-  logic prefetch_pulse, prefetch_enable_d, prefetch_enable_q;
++  logic prefetch_pulse, prefetch_enable, prefetch_started_q;
+ 
+-  // delay prefetch start to hide a couple of overhead cycles
+-  assign prefetch_enable_d = uloop_prefetch & (state == MATRIXVEC) & (flags_engine_i.flags_accumulator[0].count >= (ctrl_engine.ctrl_accumulator.full_accumulation_len >> 1));
+-  assign prefetch_pulse = (~prefetch_enable_q) & prefetch_enable_d;
++  // Load the next subtile while the current one is computed, from the weight offset phase on. The original code waited
++  // until half of the accumulations were done; loading a 6x6 patch then takes longer than the rest of the computation.
++  // Start once per subtile: a second start would swap the buffers back and hang.
++  assign prefetch_enable = uloop_prefetch & ((state == WEIGHTOFFS) | (state == MATRIXVEC));
++  assign prefetch_pulse = prefetch_enable & ~prefetch_started_q;
+ 
+-  always_ff @(posedge clk_i or negedge rst_ni) begin : prefetch_enable_ff
+-    if(~rst_ni) begin
+-      prefetch_enable_q <= 0;
+-    end else if(clear_o) begin
+-      prefetch_enable_q <= 0;
+-    end else begin
+-      prefetch_enable_q <= prefetch_enable_d;
+-    end
++  always_ff @(posedge clk_i or negedge rst_ni) begin : prefetch_started_ff
++    if(~rst_ni)
++      prefetch_started_q <= 0;
++    else if(clear_o | ~uloop_prefetch)
++      prefetch_started_q <= 0;
++    else if(prefetch_enable)
++      prefetch_started_q <= 1;
+   end
+ 
+   /*
+@@ -723,6 +727,7 @@ module neureka_ctrl #(
+   assign ctrl_streamer.ld_st_mux_sel    = (state==STREAMOUT || state==STREAMOUT_DONE) ? ST_SEL : LD_SEL;
+ 
+   assign ctrl_streamer.wmem_sel         = config_.wmem_sel;
++  assign ctrl_streamer.wmem_wide        = config_.filter_mode != NEUREKA_FILTER_MODE_1X1;
+ 
+   /*
+     Clear FIFO contents when moving in/out of certain states, to disable spurious transactions that might
+diff --git a/rtl/input_buffer/neureka_double_input_buffer.sv b/rtl/input_buffer/neureka_double_input_buffer.sv
+index 1dc6338..1d7e12c 100644
+--- a/rtl/input_buffer/neureka_double_input_buffer.sv
++++ b/rtl/input_buffer/neureka_double_input_buffer.sv
+@@ -88,38 +88,8 @@ module neureka_double_infeat_buffer #(
+   );
+ 
+ 
+-  hwpe_stream_intf_stream #(
+-  .DATA_WIDTH ( NEUREKA_QA_IN )
+-`ifndef SYNTHESIS
+-  ,
+-  .BYPASS_VCR_ASSERT( 1'b1  ),
+-  .BYPASS_VDR_ASSERT( 1'b1  )
+-`endif
+-  ) feat_output_buf [2*INPUT_BUF_SIZE-1:0] (
+-    .clk ( clk_i )
+-  );
+-
+-  hwpe_stream_intf_stream #(
+-  .DATA_WIDTH ( NEUREKA_QA_IN )
+-`ifndef SYNTHESIS
+-  ,
+-  .BYPASS_VCR_ASSERT( 1'b1  ),
+-  .BYPASS_VDR_ASSERT( 1'b1  )
+-`endif
+-  ) feat_output_odd_buf [INPUT_BUF_SIZE-1:0] (
+-    .clk ( clk_i )
+-  );
+-
+-  hwpe_stream_intf_stream #(
+-  .DATA_WIDTH ( NEUREKA_QA_IN )
+-`ifndef SYNTHESIS
+-  ,
+-  .BYPASS_VCR_ASSERT( 1'b1  ),
+-  .BYPASS_VDR_ASSERT( 1'b1  )
+-`endif
+-  ) feat_output_even_buf [INPUT_BUF_SIZE-1:0] (
+-    .clk ( clk_i )
+-  );
++  logic [NW-1:0][DS-1:0] feat_odd_data, feat_even_data;
++  logic                  feat_odd_valid, feat_even_valid;
+ 
+   genvar ii;
+ 
+@@ -144,22 +114,10 @@ module neureka_double_infeat_buffer #(
+ 
+   generate
+     for(ii=0; ii<INPUT_BUF_SIZE; ii++) begin
+-      hwpe_stream_mux_static 
+-      #(
+-        // .NB_OUT_STREAMS(2)
+-      ) i_feat_o_mux_static
+-      (
+-        .clk_i    ( clk_i                   ),
+-        .rst_ni   ( rst_ni                  ),
+-        .clear_i  ( clear_i                 ),
+-        .sel_i    ( ctrl_i.read             ),
+-        .push_0_i ( feat_output_buf[2*ii]   ),
+-        .push_1_i ( feat_output_buf[2*ii+1] ),
+-        .pop_o    ( feat_o[ii]              )
+-      );
+-      hwpe_stream_assign i_even_to_feat_input_buf (.push_i(feat_output_even_buf[ii]), .pop_o(feat_output_buf[2*ii]));
+-      hwpe_stream_assign i_odd_to_feat_input_buf (.push_i(feat_output_odd_buf[ii]), .pop_o(feat_output_buf[2*ii+1]));
+-    end 
++      assign feat_o[ii].data  = ctrl_i.read ? feat_odd_data[ii/BLOCK_SIZE][(ii%BLOCK_SIZE)*DW+:DW] : feat_even_data[ii/BLOCK_SIZE][(ii%BLOCK_SIZE)*DW+:DW];
++      assign feat_o[ii].valid = ctrl_i.read ? feat_odd_valid : feat_even_valid;
++      assign feat_o[ii].strb  = '1;
++    end
+   endgenerate
+ 
+   neureka_infeat_buffer #(
+@@ -180,7 +138,8 @@ module neureka_double_infeat_buffer #(
+     .ctrl_i      ( ctrl_i.ctrl_odd_infeat_buffer     ),
+     .flags_o     ( flags_o.flags_odd_infeat_buffer   ),
+     .feat_i      ( feat_input_odd_buf               ),
+-    .feat_o      ( feat_output_odd_buf              )
++    .feat_data_o  ( feat_odd_data  ),
++    .feat_valid_o ( feat_odd_valid )
+   );
+ 
+   neureka_infeat_buffer #(
+@@ -201,7 +160,8 @@ module neureka_double_infeat_buffer #(
+     .ctrl_i      ( ctrl_i.ctrl_even_infeat_buffer    ),
+     .flags_o     ( flags_o.flags_even_infeat_buffer  ),
+     .feat_i      ( feat_input_even_buf              ),
+-    .feat_o      ( feat_output_even_buf             )
++    .feat_data_o  ( feat_even_data  ),
++    .feat_valid_o ( feat_even_valid )
+   );
+ 
+   assign flags_o.write = ctrl_i.write;
+diff --git a/rtl/input_buffer/neureka_input_buffer.sv b/rtl/input_buffer/neureka_input_buffer.sv
+index 2615b92..5f407a6 100644
+--- a/rtl/input_buffer/neureka_input_buffer.sv
++++ b/rtl/input_buffer/neureka_input_buffer.sv
+@@ -47,7 +47,9 @@ module neureka_infeat_buffer #(
+ 
+   // input / output streams
+   hwpe_stream_intf_stream.sink   feat_i [BLOCK_SIZE-1:0],
+-  hwpe_stream_intf_stream.source feat_o [INPUT_BUF_SIZE-1:0]
++  // plain vectors: thousands of interface instances make Verilator run out of memory at 6x6 PEs
++  output logic [INPUT_BUF_SIZE/BLOCK_SIZE-1:0][DW*BLOCK_SIZE-1:0] feat_data_o,
++  output logic                   feat_valid_o
+ );
+ 
+   localparam NW = INPUT_BUF_SIZE/BLOCK_SIZE;
+@@ -126,24 +128,13 @@ module neureka_infeat_buffer #(
+   assign scm_re    = '0;
+   assign scm_raddr = '0;
+ 
+-  generate
+-    for(genvar ii=0; ii<INPUT_BUF_SIZE/BLOCK_SIZE; ii++) begin : input_buf_output_gen_outer
+-      for(genvar jj=0; jj<BLOCK_SIZE; jj++) begin : input_buf_output_gen_inner
+-        localparam int unsigned ii_jj = ii*BLOCK_SIZE+jj;
+-        assign feat_o[ii_jj].data = scm_infeat_buffer[ii][(jj+1)*8-1:jj*8];
+-        assign feat_o[ii_jj].strb = '1;
+-      end
+-    end
+-  endgenerate
++  assign feat_data_o = scm_infeat_buffer;
+ 
+   /* valid/ready broadcast */
+   generate
+     for(genvar ii=1; ii<BLOCK_SIZE; ii++) begin : broadcast_ready_gen
+       assign feat_i[ii].ready = feat_i[0].ready;
+     end
+-    for(genvar ii=1; ii<INPUT_BUF_SIZE; ii++) begin : broadcast_valid_gen
+-      assign feat_o[ii].valid = feat_o[0].valid;
+-    end
+   endgenerate
+ 
+   /* control */
+@@ -164,7 +155,7 @@ module neureka_infeat_buffer #(
+   begin : fsm_comb
+     fsm_state_d          = fsm_state_q;
+     feat_i[0].ready = 1'b0;
+-    feat_o[0].valid = 1'b0;
++    feat_valid_o = 1'b0;
+     vlen_cnt_clr    = 1'b1;
+     vlen_cnt_gl_en  = 1'b0;
+ 
+@@ -191,7 +182,7 @@ module neureka_infeat_buffer #(
+ 
+       // in IB_EXTRACT state, raise the valid for the feat hs until the buffer virtual length vlen has been reached
+       IB_EXTRACT: begin
+-        feat_o[0].valid = 1'b1;
++        feat_valid_o = 1'b1;
+         vlen_cnt_gl_en = 1'b0;
+         vlen_cnt_clr = 1'b1;
+         if(ctrl_i.goto_idle) begin
+diff --git a/rtl/neureka_package.sv b/rtl/neureka_package.sv
+index 58c8de9..e84b7ee 100644
+--- a/rtl/neureka_package.sv
++++ b/rtl/neureka_package.sv
+@@ -41,7 +41,7 @@ package neureka_package;
+   parameter int NEUREKA_INFEAT_BUFFER_SIZE_H_DEFAULT = -1; // NEUREKA_PE_H_DEFAULT+2; // Input Feature buffer size across height. 
+   parameter int NEUREKA_INFEAT_BUFFER_SIZE_W_DEFAULT = -1; // NEUREKA_PE_W_DEFAULT+2; // Input Feature buffer size across width
+   parameter int NEUREKA_INFEAT_BUFFER_SIZE_HW_DEFAULT = -1; // NEUREKA_INFEAT_BUFFER_SIZE_H_DEFAULT*NEUREKA_INFEAT_BUFFER_SIZE_W_DEFAULT; // Input Feature buffer size 
+-  parameter int NEUREKA_INFEAT_BUFFER_SIZE_HW_MAX = 36; // Max. input buffer size currently considered
++  parameter int NEUREKA_INFEAT_BUFFER_SIZE_HW_MAX = 64; // 8x8 for 6x6 PEs. Max. input buffer size currently considered
+ 
+   // number of contexts
+   parameter int NR_CONTEXT = 1;
+@@ -365,6 +365,7 @@ package neureka_package;
+     logic                            clear_source;
+     logic                            clear_sink;
+     logic                            wmem_sel;
++    logic                            wmem_wide;   // weight words are 288 bit (3x3 modes)
+     hci_package::hci_streamer_ctrl_t infeat_source_ctrl;
+     hci_package::hci_streamer_ctrl_t weight_source_ctrl;
+     hci_package::hci_streamer_ctrl_t wmem_source_ctrl;
+diff --git a/rtl/neureka_streamer.sv b/rtl/neureka_streamer.sv
+index 8b86078..a6e7423 100644
+--- a/rtl/neureka_streamer.sv
++++ b/rtl/neureka_streamer.sv
+@@ -29,6 +29,7 @@ module neureka_streamer
+ #(
+   parameter int unsigned TCDM_FIFO_DEPTH = 2,
+   parameter int unsigned BW = NEUREKA_MEM_BANDWIDTH_EXT, // bandwidth
++  parameter int unsigned WEIGHT_MAX_OUTSTANDING = 32, // >= outstanding reads on the weight port
+   parameter hci_size_parameter_t `HCI_SIZE_PARAM(tcdm) = '0
+ ) (
+   // global signals
+@@ -50,6 +51,8 @@ module neureka_streamer
+   hwpe_stream_intf_stream.sink   conv_i,
+   // TCDM ports
+   hci_core_intf.initiator        tcdm,
++  // dedicated, read-only weight port (at-MRAM path)
++  hci_core_intf.initiator        tcdm_weight,
+   // control channel
+   input  ctrl_streamer_t         ctrl_i,
+   output flags_streamer_t        flags_o
+@@ -119,21 +122,6 @@ module neureka_streamer
+     .clk ( clk_i )
+   );
+ 
+-  hci_core_intf #(
+-    .DW  ( NEUREKA_MEM_BANDWIDTH_EXT ),
+-    .UW  ( UW                        ),
+-    .IW  ( IW                        ),
+-    .EW  ( EW                        ),
+-    .EHW ( EHW                       )
+-`ifndef SYNTHESIS
+-    ,
+-    .WAIVE_RSP3_ASSERT ( 1'b1 ), // waive RSP-3 on memory-side of HCI FIFO
+-    .WAIVE_RSP5_ASSERT ( 1'b1 )  // waive RSP-5 on memory-side of HCI FIFO
+-`endif
+-  ) tcdm_premux [0:1] (
+-    .clk ( clk_i )
+-  );
+-
+   hci_core_intf #(
+     .DW  ( NEUREKA_MEM_BANDWIDTH_EXT ),
+     .UW  ( UW                        ),
+@@ -159,30 +147,6 @@ module neureka_streamer
+     .clk ( clk_i )
+   );
+ 
+-  localparam hci_size_parameter_t `HCI_SIZE_PARAM(tcdm_preout) = '{
+-    DW:  NEUREKA_MEM_BANDWIDTH_EXT,
+-    AW:  DEFAULT_AW,
+-    BW:  DEFAULT_BW,
+-    UW:  UW,
+-    IW:  1,
+-    EW:  EW,
+-    EHW: EHW
+-  };
+-  hci_core_intf #(
+-    .DW  ( NEUREKA_MEM_BANDWIDTH_EXT ),
+-    .UW  ( UW                        ),
+-    .IW  ( 1                         ),
+-    .EW  ( EW                        ),
+-    .EHW ( EHW                       )
+-`ifndef SYNTHESIS
+-    ,
+-    .WAIVE_RSP3_ASSERT ( 1'b1 ), // waive RSP-3 on memory-side of HCI FIFO
+-    .WAIVE_RSP5_ASSERT ( 1'b1 )  // waive RSP-5 on memory-side of HCI FIFO
+-`endif
+-  ) tcdm_preout (
+-    .clk ( clk_i )
+-  );
+-
+   hci_core_intf #(
+     .DW  ( NEUREKA_MEM_BANDWIDTH_EXT ),
+     .UW  ( UW                        ),
+@@ -219,6 +183,7 @@ module neureka_streamer
+   );
+ 
+   hci_core_source #(
++    .ADDR_MIS_DEPTH        ( WEIGHT_MAX_OUTSTANDING ),
+     .PASSTHROUGH_FIFO      ( 1                     ),
+     .`HCI_SIZE_PARAM(tcdm) ( `HCI_SIZE_PARAM(tcdm) )
+   ) i_weight_source (
+@@ -257,7 +222,7 @@ module neureka_streamer
+         .rst_ni  ( rst_ni                 ),
+         .clear_i ( clear_i                ),
+         .sel_i   ( ctrl_i.ld_st_mux_sel   ),
+-        .in      ( virt_tcdm[0:1].target  ),
++        .in      ( virt_tcdm[0:1]  ),
+         .out     ( tcdm_prefifo.initiator )
+       );
+ 
+@@ -294,7 +259,7 @@ module neureka_streamer
+         .rst_ni  ( rst_ni               ),
+         .clear_i ( clear_i              ),
+         .sel_i   ( ctrl_i.ld_st_mux_sel ),
+-        .in      ( virt_tcdm[0:1].target       ),
++        .in      ( virt_tcdm[0:1]       ),
+         .out     ( tcdm_prefilter.initiator       )
+       );
+ 
+@@ -315,7 +280,7 @@ module neureka_streamer
+     .clear_i        ( clear_i              ),
+     .enable_i       ( 1'b1                 ),
+     .tcdm_target    ( tcdm_prefilter.target       ),
+-    .tcdm_initiator ( tcdm_premux[1].initiator       )
++    .tcdm_initiator ( tcdm )
+   );
+ 
+   hci_core_r_valid_filter #(
+@@ -326,31 +291,7 @@ module neureka_streamer
+     .clear_i        ( clear_i              ),
+     .enable_i       ( ctrl_i.wmem_sel      ),
+     .tcdm_target    ( tcdm_weight_prefilter.target),
+-    .tcdm_initiator ( tcdm_premux[0].initiator       )
+-  );
+-
+-  hci_core_mux_ooo #(
+-    .NB_CHAN              ( 2                            ),
+-    .`HCI_SIZE_PARAM(out) ( `HCI_SIZE_PARAM(tcdm_preout) )
+-  ) i_mux_ooo (
+-    .clk_i            ( clk_i          ),
+-    .rst_ni           ( rst_ni         ),
+-    .clear_i          ( clear_i        ),
+-    .priority_force_i ( 1'b0           ),
+-    .priority_i       ( '0             ),
+-    .in               ( tcdm_premux.target    ),
+-    .out              ( tcdm_preout.initiator    )
+-  );
+-
+-  hci_core_r_id_filter #(
+-    .`HCI_SIZE_PARAM(tcdm_target) ( `HCI_SIZE_PARAM(tcdm_preout) )
+-  ) i_tcdm_id_filter (
+-    .clk_i          ( clk_i       ),
+-    .rst_ni         ( rst_ni      ),
+-    .clear_i        ( clear_i     ),
+-    .enable_i       ( 1'b1        ),
+-    .tcdm_target    ( tcdm_preout.target ),
+-    .tcdm_initiator ( tcdm        )
++    .tcdm_initiator ( tcdm_weight )
+   );
+ 
+   always_comb
+diff --git a/rtl/neureka_top.sv b/rtl/neureka_top.sv
+index a20f026..5e97f0c 100644
+--- a/rtl/neureka_top.sv
++++ b/rtl/neureka_top.sv
+@@ -52,6 +52,9 @@ module neureka_top
+   output logic                                  busy_o,
+   // tcdm master ports
+   hci_core_intf.initiator                       tcdm,
++  // dedicated weight port
++  hci_core_intf.initiator                       tcdm_weight,
++  output logic                                  weight_wide_o, // 1: weight words are 288 bit, 0: 256 bit
+   // periph slave port
+   hwpe_ctrl_intf_periph.slave                   periph
+ );
+@@ -143,6 +146,7 @@ module neureka_top
+     .streamin_o  ( streamin       ),
+     .conv_i      ( conv           ),
+     .tcdm        ( tcdm           ),
++    .tcdm_weight ( tcdm_weight    ),
+     .ctrl_i      ( streamer_ctrl  ),
+     .flags_o     ( streamer_flags )
+   );
+@@ -166,6 +170,8 @@ module neureka_top
+     .periph           ( periph         )
+   );
+ 
++  assign weight_wide_o = streamer_ctrl.wmem_wide;
++
+   assign enable = busy_o;
+ 
+ endmodule // neureka_top
+diff --git a/rtl/neureka_top_wrap.sv b/rtl/neureka_top_wrap.sv
+index b00562f..07107f3 100644
+--- a/rtl/neureka_top_wrap.sv
++++ b/rtl/neureka_top_wrap.sv
+@@ -64,6 +64,8 @@ module neureka_top_wrap
+   output logic [     MP-1:0][             31:0] tcdm_w_data,
+   input  logic [     MP-1:0][             31:0] tcdm_w_r_data,
+   input  logic [     MP-1:0]                    tcdm_w_r_valid,
++  output logic                                  tcdm_w_r_ready,
++  output logic                                  tcdm_w_wide,    // 1: weight words are 288 bit, 0: 256 bit
+ 
+   // periph slave port
+   input  logic                                  periph_req,
+@@ -102,6 +104,21 @@ module neureka_top_wrap
+     .clk ( clk_i )
+   );
+ 
++  hci_core_intf #(
++    .DW ( BW ),
++    .UW ( 0  ),
++    .IW ( 0  ),
++    .EW ( 0  ),
++    .EHW ( 0 )
++`ifndef SYNTHESIS
++    ,
++    .WAIVE_RSP3_ASSERT ( 1'b1 ),
++    .WAIVE_RSP5_ASSERT ( 1'b1 )
++`endif
++  ) tcdm_weight (
++    .clk ( clk_i )
++  );
++
+   hwpe_ctrl_intf_periph #(.ID_WIDTH(ID)) periph (.clk(clk_i));
+ 
+   // bindings
+@@ -120,12 +137,16 @@ module neureka_top_wrap
+ 
+   generate
+     for(genvar ii=0; ii<MP; ii++) begin: tcdm_weight_binding
+-      assign tcdm_w_req  [ii] = '0;
+-      assign tcdm_w_add  [ii] = '0;
+-      assign tcdm_w_wen  [ii] = '0;
++      assign tcdm_w_req  [ii] = tcdm_weight.req;
++      assign tcdm_w_add  [ii] = tcdm_weight.add + ii*4;
++      assign tcdm_w_wen  [ii] = 1'b1; // read-only
+       assign tcdm_w_be   [ii] = '0;
+       assign tcdm_w_data [ii] = '0;
+     end
++    assign tcdm_weight.gnt     = &(tcdm_w_gnt);
++    assign tcdm_weight.r_valid = &(tcdm_w_r_valid);
++    assign tcdm_weight.r_data  = { >> {tcdm_w_r_data} };
++    assign tcdm_w_r_ready      = tcdm_weight.r_ready;
+   endgenerate
+ 
+   always_comb
+@@ -160,6 +181,8 @@ module neureka_top_wrap
+     .evt_o       ( evt_o          ),
+     .busy_o      ( busy_o         ),
+     .tcdm        ( tcdm.initiator ),
++    .tcdm_weight ( tcdm_weight.initiator ),
++    .weight_wide_o ( tcdm_w_wide  ),
+     .periph      ( periph.slave   )
+   );
+ 

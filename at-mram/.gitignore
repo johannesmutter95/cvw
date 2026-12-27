@@ -1,0 +1,5 @@
+build/
+deps/
+photos/
+__pycache__/
+!results/*.log

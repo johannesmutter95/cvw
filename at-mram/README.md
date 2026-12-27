@@ -1,0 +1,631 @@
+# Wally + at-MRAM compute: simulation
+
+Wally (rv64gc, the sources of this repository, unmodified) starts convolution layers (1x1, 3x3 or depthwise 3x3) on PULP's
+N-EUREKA accelerator. The weights come from an MRAM model over their own 256-bit read-only port. The design follows
+ETH Zürich's Siracusa chip (https://pulp-platform.org/siracusa/), with Wally in place of its cores.
+
+This directory holds everything that is not Wally: the memory subsystem (`rtl/`), the Wally configuration (`config/`),
+the programs Wally runs (`sw/`), the Python reference models and generators (`model/`), patches for the PULP sources
+(`patches/`, the sources themselves are downloaded by `make deps`), and the Amazon EC2 F2 version (`aws/`).
+
+## Where it stands
+
+Trained 8-bit MobileNet-V2 on one photo, complete network, results bit-identical to the Python model
+(`make mobilenet`, default settings, one-way DMA):
+
+| Cycles per photo | Weights stay in MRAM | Weights copied by DMA | saved | at 360 MHz, in MRAM |
+|---|---|---|---|---|
+| 6x6 processing elements | 1,831,434 | 3,080,447 | 41% | 5.1 ms |
+| 4x4 processing elements | 2,737,716 | 3,862,596 | 29% | 7.6 ms |
+
+The Siracusa paper reports 7.3 ms and 27% for its 6x6 chip. Read the comparison with care: the lead comes from the memory
+flow described in "Keeping data in L1 between layers", this is a simulation with an ideal second-level memory, and
+360 MHz has not been shown for this design. With the paper's own memory flow (`FLOW=layers`) this design takes 8.2 ms.
+The sections below were written in the order the work happened, and each table shows the state at that time.
+
+`make check` runs one layer of every kind in about a minute and runs on every push (`.github/workflows/at-mram.yml`);
+the whole photo runs nightly (`make check-photo`).
+
+    Wally --AHB 64 bit--> at_mram_subsystem
+                            |- control registers, "done" line -> GPIO pin 0 -> PLIC -> Wally
+                            |- activation SRAM, 256 KiB, 16 banks  <--288 bit--> N-EUREKA (4x4 or 6x6 PEs)
+                            `- MRAM model, 4 MiB                    --256 bit--> N-EUREKA weights
+
+## Run
+
+Needs Verilator (tested with commit 60f166e1, the one Wally pins; 5.020 from Ubuntu is too old for Wally),
+`riscv64-unknown-elf-gcc` (Ubuntu's `gcc-riscv64-unknown-elf` package is enough), Python 3 with numpy, and git.
+Wally's own tool chain and `setup.sh` are not needed.
+
+    make deps                      # pinned PULP sources + the patches, into deps/
+    make check                     # one layer of every kind, about a minute after the first build
+    make run                       # 8x8 pixels, 64 -> 64 channels
+    make run H=7 W=5 KIN=40 KOUT=24 SEED=3
+    make run KERNEL=3 PAD=1        # 3x3; KERNEL=3dw for depthwise; H and W are the output size
+    make run KERNEL=3 PAD=1 STRIDE=2 # stride 2, needs an even KOUT
+    make run LAYOUT=vendor         # weights in N-EUREKA's original order, for comparison
+    make run H=4 W=4 CPU_REF=1     # also runs the layer in plain C on Wally
+    make run AHEAD=0               # without reading weights ahead from the MRAM (0 to 16 words, default 8)
+    make run SIGNED=1              # weights as two's complement, the accelerator skips its weight offset pass
+    make net                       # 7-layer network, back to back (SIZE=16 SEED=1)
+    make net NET=bottleneck SIZE=7 # MobileNet-V2 style layers
+    make tiles STAGE=7x160 WEIGHTS=dma  # part of MobileNet-V2 with the paper's memory flow (or WEIGHTS=mram)
+    make net PE=6 VARIANTS=3       # PE=6: 6x6 processing elements as in Siracusa, works with every target.
+                                   # Slow (up to 40 minutes for all variants); VARIANTS picks some, see sw/network.c
+
+The first build takes several minutes. A run exits non-zero if any output byte differs from the reference.
+
+## What a run does
+
+1. Wally writes the weights into the MRAM, locks it, reads it back, and checks that a write is refused.
+2. Wally copies inputs and quantisation parameters into the activation SRAM.
+3. It runs the layer three times: weights from MRAM with and without input prefetch, then weights from the
+   activation SRAM over the shared port.
+4. It sleeps until the accelerator's interrupt and compares every output byte with the reference, which
+   `model/gen_layer.py` computes with plain integer numpy.
+
+## Results with 4x4 processing elements (accelerator busy cycles, all outputs matched)
+
+"Old order" is N-EUREKA's original weight layout, "new order" the one used by default now.
+
+| Layer (HxW, in->out) | MRAM + prefetch, old order | MRAM + prefetch, new order | MRAM, new order | Shared SRAM port |
+|---|---|---|---|---|
+| 1x1, 4x4, 32->32 | 120 | 120 | 120 | 115 |
+| 1x1, 7x5, 40->24 | 710 | 528 | 675 | 635 |
+| 1x1, 4x4, 64->64 | 443 | 320 | 383 | 363 |
+| 1x1, 8x8, 32->64 | 806 | 806 | 953 | 913 |
+| 1x1, 8x8, 64->64 | 1702 | 1214 | 1529 | 1449 |
+| 1x1, 8x8, 96->64 | 1622 | 1622 | 2105 | 1985 |
+| 1x1, 8x8, 128->64 | 3014 | 2030 | 2681 | 2521 |
+| 3x3 padded, 8x8, 32->64 | 2874 | 2874 | 3161 | 2865 |
+| 3x3 padded, 8x8, 64->64 | 5819 | 5330 | 5945 | 5353 |
+| 3x3 padded, 8x8, 96->64 | 7786 | 7786 | 8729 | 7841 |
+| 3x3 depthwise padded, 8x8, 64 | 826 | 826 | 1113 | 1121 |
+
+- The SRAM column assumes the weights are already in the SRAM; copying them there is not counted.
+- Plain C on Wally needs 549,716 cycles for 1x1, 4x4, 64->64 and 939,747 for 3x3 padded, 4x4, 32->32
+  (accelerator: 320 and 396, without set-up time). The C code is simple and not tuned.
+
+### Weight order
+
+N-EUREKA reads all output channels of one group of 32 input channels before the next group. Its original layout
+stores the groups interleaved, so an even number of groups always hits the same one of the two MRAM halves and the
+port delivers one word every two cycles. The new order stores weights exactly as they are read. Every read is then
+consecutive and the port delivers one word per cycle. Cost: the number of output channels is padded to a
+multiple of 32 in memory, and tools that pack weights for N-EUREKA must use this order.
+
+### 3x3 weights over the 256-bit port
+
+A 3x3 weight word is 288 bits (9 positions x 32 channels). `rtl/weight_port_adapter.sv` reads them, stored back to
+back, over the 256-bit port and keeps the last MRAM word: eight weight words cost nine reads. This limit is why
+standard 3x3 layers run at about the same speed from MRAM as from the 288-bit SRAM port.
+
+## Small network, back to back
+
+`make net` runs seven layers (3x3, depthwise 3x3 and 1x1; 35,712 weight bytes; 5.7 million multiplications) on a
+16x16x3 input. Each layer uses the previous layer's output. Weights are random, so it classifies nothing.
+Every output byte of every layer matched. Cycles are measured by Wally per layer and added up, including set-up of
+each job, copying and the interrupt; checking outputs and reading counters is not included.
+
+| Weights | 16x16 input (`make net`) | 8x8 input (`make net SIZE=8 SEED=3`) |
+|---|---|---|
+| Stay in MRAM | 34,947 | 12,515 |
+| MRAM as storage, DMA copies them into SRAM before each layer | 39,853 | 14,370 |
+| Same, DMA copies during the previous layer (two buffers) | 39,046 | 13,611 |
+| In main memory, copied into SRAM by Wally before each layer | 79,994 | 54,556 |
+| All already in SRAM (needs 35,712 bytes of it) | 38,455 | 13,051 |
+| SRAM accesses for a run, weights in MRAM | 8,496 | 2,104 |
+| SRAM accesses for a run, DMA (accelerator 24,400 / 6,080, plus 1,116 DMA writes) | 25,516 | 7,196 |
+
+- Against a DMA, computing from MRAM saves 8 to 13% of the cycles here. The larger effect is on the SRAM: about 70%
+  fewer accesses, and no weight buffers (18,432 bytes, or twice that when copying ahead).
+- The accelerator accesses are 288 bits wide, the DMA writes 256 bits. This is an activity count, not an energy figure.
+- `rtl/mram_dma.sv` copies 32 bytes per cycle at best and shares the MRAM read port and the accelerator's SRAM port,
+  where the accelerator has priority. It only copies weights from MRAM to SRAM; Wally still loads inputs,
+  scale and bias values.
+- Not counted in any row: programming the MRAM once, and loading scale and bias values into SRAM.
+
+## 6x6 processing elements
+
+Eight layer shapes (1x1, 3x3 and depthwise, with and without padding, stride 2, partial patches) matched byte for byte.
+Network runs, total cycles, all outputs matched. "Bottleneck" is two MobileNet-V2 style blocks (1x1 64->384, 3x3
+depthwise 384, 1x1 384->64; 105,216 weight bytes) on 7x7 pixels, MobileNet-V2's last resolution.
+
+| Network | PEs | Weights stay in MRAM | DMA before each layer | DMA during previous layer | Already in SRAM |
+|---|---|---|---|---|---|
+| Small, 16x16 | 4x4 | 34,947 | 39,853 | 39,046 | 38,455 |
+| Small, 16x16 | 6x6 | 24,189 | 29,182 | 28,429 | 27,852 |
+| Small, 8x8 | 4x4 | 12,515 | 14,370 | 13,611 | 13,051 |
+| Small, 8x8 | 6x6 | 11,121 | 13,468 | 12,717 | 12,164 |
+| Bottleneck, 7x7 | 4x4 | 38,046 | 51,305 | 48,894 | 47,866 |
+| Bottleneck, 7x7 | 6x6 | 41,506 | 62,800 | 60,345 | 59,334 |
+
+- At 6x6, MRAM saves 17 to 34% against a DMA copy before each layer and 13 to 31% against copying ahead.
+- The 7x7 bottleneck is slower at 6x6 than at 4x4. 7x7 pixels need four patches either way, and N-EUREKA always
+  loads a full patch, 36 pixels instead of 16.
+- SRAM accesses including DMA writes, 6x6: small 16x16 8,892 against 18,954; bottleneck 24,856 against 41,200.
+- These runs copy weights at 32 bytes per cycle and leave activations in place. The next section uses the paper's
+  slower DMA and moves activations too.
+- Totals can differ by up to 2% after a rebuild, because the control program's code layout changes. The
+  accelerator's own cycles stay the same.
+
+## MobileNet-V2 with the paper's memory flow
+
+`make tiles` runs one part of MobileNet-V2 at 224x224, mostly an inverted bottleneck (1x1, 3x3 depthwise, 1x1).
+Activations and quantisation parameters live in a 2 MiB second-level SRAM. `rtl/l2_dma.sv` moves tiles to and from
+the 256 KiB accelerator SRAM at 8 bytes per cycle (the paper: 23 Gbit/s at 360 MHz), while the accelerator works on
+the other set of buffers. Weights stay in the MRAM or are copied from it by the same DMA. `model/gen_tiles.py` picks
+the tile sizes for each variant with the same cost estimate. The test bench loads the memories and compares the whole
+second-level SRAM with the reference afterwards; it matched in all 60 runs.
+
+| Part (pixels, channels) | Occurs | 4x4: MRAM | 4x4: DMA | saved | 6x6: MRAM | 6x6: DMA | saved |
+|---|---|---|---|---|---|---|---|
+| first convolution, 3x3 stride 2 (`first`) | 1 | 1,104,512 | 1,118,030 | 1% | 540,280 | 587,175 | 8% |
+| 112x112, 32 to 16 (`112x32`) | 1 | 237,371 | 255,852 | 7% | 231,937 | 236,835 | 2% |
+| 112x112, 16 to 24, stride 2 (`112x16s2`) | 1 | 601,883 | 722,393 | 17% | 564,707 | 603,260 | 6% |
+| 56x56, 24 (`56x24`) | 1 | 351,282 | 413,154 | 15% | 324,662 | 349,982 | 7% |
+| 56x56, 24 to 32, stride 2 (`56x24s2`) | 1 | 248,072 | 316,239 | 22% | 220,439 | 242,418 | 9% |
+| 28x28, 32 (`28x32`) | 2 | 118,863 | 137,408 | 13% | 111,680 | 122,879 | 9% |
+| 28x28, 32 to 64, stride 2 (`28x32s2`) | 1 | 92,258 | 114,544 | 19% | 81,203 | 93,238 | 13% |
+| 14x14, 64 (`14x64`) | 3 | 91,310 | 114,881 | 21% | 74,682 | 95,296 | 22% |
+| 14x14, 64 to 96 (`14x64to96`) | 1 | 101,949 | 130,177 | 22% | 80,091 | 106,627 | 25% |
+| 14x14, 96 (`14x96`) | 2 | 161,194 | 208,375 | 23% | 127,751 | 172,000 | 26% |
+| 14x14, 96 to 160, stride 2 (`14x96s2`) | 1 | 121,652 | 165,566 | 27% | 103,675 | 146,399 | 29% |
+| 7x7, 160 (`7x160`) | 2 | 96,882 | 136,920 | 29% | 102,278 | 167,114 | 39% |
+| 7x7, 160 to 320 (`7x160to320`) | 1 | 128,891 | 183,538 | 30% | 134,173 | 227,004 | 41% |
+| last 1x1 convolution, 320 to 1280 (`last`) | 1 | 95,848 | 135,010 | 29% | 99,199 | 171,157 | 42% |
+| classifier, 1280 to 1000 (`classifier`) | 1 | 67,113 | 217,565 | 69% | 68,096 | 241,922 | 72% |
+| **All of the above** | | 4,178,639 | 5,082,117 | 18% | 3,355,926 | 4,215,891 | 20% |
+
+- The last row is calculated: each part runs on its own and is counted as often as it occurs in the network.
+- The gain is largest where there are the most weights per pixel. The first convolution takes 14 to 26% of the time
+  and has only 864 weights, so it dilutes the total.
+- The paper reports 27% for the whole network, see below.
+- Input prefetch is only on when weights come from MRAM; with weights in the SRAM both would share one port.
+- At 7x7 the 6x6 array is slower than the 4x4 array: both need 2x2 patches, and each patch takes longer at 6x6.
+- Left out: additions at the end of residual blocks and average pooling, which cost the same in both variants.
+  Weights and inputs are random here; see below for the complete trained network.
+- Stride 2 uses N-EUREKA's strided mode, which switches off three of four PEs. Such a layer takes as long as with
+  stride 1 on the same input. `sw/driver.h` halves the output address steps, so that the results are stored packed.
+
+### Two-way DMA
+
+`make tiles DMA_WAYS=2` lets the DMA bring tiles in and take results out at the same time, 8 bytes per cycle each way.
+A bus with separate read and write channels, such as AXI, allows that. All 60 runs matched. The second-level SRAM
+serves both directions without conflicts here; real banks would sometimes collide.
+
+| Part | 4x4: MRAM | 4x4: DMA | saved | 6x6: MRAM | 6x6: DMA | saved |
+|---|---|---|---|---|---|---|
+| `first` | 1,104,725 | 1,118,226 | 1% | 540,573 | 587,487 | 8% |
+| `112x32` | 180,616 | 219,343 | 18% | 170,409 | 179,028 | 5% |
+| `112x16s2` | 571,741 | 710,246 | 20% | 503,449 | 547,246 | 8% |
+| `56x24` | 304,273 | 377,148 | 19% | 264,939 | 298,990 | 11% |
+| `56x24s2` | 238,328 | 301,357 | 21% | 201,744 | 223,623 | 10% |
+| `28x32` | 110,689 | 136,281 | 19% | 96,039 | 109,188 | 12% |
+| `28x32s2` | 91,600 | 115,045 | 20% | 81,288 | 90,549 | 10% |
+| `14x64` | 91,535 | 115,253 | 21% | 68,928 | 95,454 | 28% |
+| `14x64to96` | 102,173 | 130,506 | 22% | 74,342 | 106,718 | 30% |
+| `14x96` | 156,176 | 208,503 | 25% | 119,453 | 167,272 | 29% |
+| `14x96s2` | 122,099 | 166,217 | 27% | 102,377 | 146,898 | 30% |
+| `7x160` | 96,498 | 137,480 | 30% | 101,865 | 167,593 | 39% |
+| `7x160to320` | 128,510 | 184,033 | 30% | 133,752 | 227,385 | 41% |
+| `last` | 95,881 | 135,204 | 29% | 99,206 | 170,825 | 42% |
+| `classifier` | 67,182 | 219,388 | 69% | 68,165 | 243,667 | 72% |
+| **All of the above** | 4,008,459 | 4,987,000 | 20% | 3,081,742 | 3,996,884 | 23% |
+
+- The whole network gets 8% faster at 6x6 with weights in MRAM, and 5% faster with weights copied. The copied weights
+  use the inbound direction, so that variant gains less.
+- Where the 3,081,742 cycles (6x6, MRAM) go: accelerator busy 72%, waiting for activations 17%, the rest (job set-up,
+  interrupts, waiting at the end of a layer) 11%.
+
+## Trained MobileNet-V2 on real images
+
+    pip install tflite pillow
+    scripts/fetch_model.sh                               # TensorFlow's 8-bit MobileNet-V2, into deps/
+    make mobilenet IMAGE=photo.jpg                       # about 4 minutes at 4x4, 5 at 6x6
+    make mobilenet IMAGE=photo.jpg PE=6 WEIGHTS=dma DMA_WAYS=2
+
+This runs the complete network as one program: 53 convolutions (classifier included), 10 residual additions and the average
+pooling. Wally prints the five best classes. The test bench compares the second-level SRAM with the reference in `model/mobilenet.py`.
+
+- **Accuracy.** On 1,000 ImageNet photos, one per class (https://github.com/EliSchwartz/imagenet-sample-images), the Python
+  model of the hardware gets 844 right (962 within the best five). The original model gets 850 (963). They agree on the
+  first answer for 977 photos. These photos probably come from the training set, so do not read this as the model's
+  accuracy on new photos.
+- **Simulation.** 11 of these photos ran through the simulated hardware at 4x4. All results were bit-identical to the
+  Python model, and 9 were classified correctly. One photo also ran at 6x6.
+- **Number format.** N-EUREKA multiplies by an 8-bit scale, TensorFlow by a 32-bit one. That is the only approximation. Zero
+  points and rounding go into the bias.
+- **Additions** run on N-EUREKA as 1x1 layers from 2C to C channels. The two operands are stored side by side, which
+  the layers that produce them do by leaving gaps in L2.
+- **Average pooling** runs on N-EUREKA as two depthwise 3x3 layers in the default flow (24,000 cycles with their set-up). They add
+  up 3x3 windows, then the nine windows that cover the 7x7 pixels once. Two scales of 8 bits replace the division by 49, so an
+  average can differ from the exact one by one step. On the 1,000 photos this changes nothing: again 844 and 962 right.
+  With `FLOW=layers` it runs on Wally (115,000 cycles).
+
+`make mobilenet` has two memory flows. `FLOW=fused`, the default, is described in "Keeping data in L1 between layers" below.
+`FLOW=layers` moves the input and output of every layer through L2, as we understand the paper. Everything in this section up to
+"Keeping data in L1" was measured with `FLOW=layers`.
+
+Cycles for one photo, everything included. The number does not depend on the photo.
+
+| | Weights in MRAM | Weights copied by DMA | saved |
+|---|---|---|---|
+| 4x4, one-way DMA | 3,661,390 | 4,615,081 | 21% |
+| 4x4, two-way DMA | 3,490,018 | 4,515,909 | 23% |
+| 6x6, one-way DMA | 3,229,750 | 4,124,653 | 22% |
+| 6x6, two-way DMA | 2,944,752 | 3,901,538 | 25% |
+
+At 360 MHz the 6x6 version with MRAM takes 9.0 ms (one-way DMA) or 8.2 ms (two-way). At 6x6 with the two-way DMA,
+convolutions take 2,687,724 cycles, additions 141,355 and pooling 115,673.
+
+### Faster first convolution
+
+The first convolution (3x3, stride 2, 3 input channels) used the accelerator badly: N-EUREKA switches off three of four
+processing elements for stride 2, and only 3 of its 32 input channels carried data. `pixel_blocks` in
+`model/mobilenet.py` turns it into a stride 1 layer on blocks of 2x2 image pixels, 12 used channels per block. The
+results are bit-identical.
+
+| | First convolution, before | now | Whole network, before | now |
+|---|---|---|---|---|
+| 6x6, two-way DMA, weights in MRAM | 540,745 | 150,175 | 3,328,367 | 2,944,752 (12% less) |
+| 6x6, two-way DMA, weights copied | 587,653 | 164,664 | 4,311,811 | 3,901,538 (10% less) |
+| 4x4, two-way DMA, weights in MRAM | 1,104,912 | 292,661 | 4,291,210 | 3,490,018 (19% less) |
+
+- **Image format.** The image must have four bytes per pixel in L2 (red, green, blue, one unused), which needs 50 KB more.
+- **DMA.** It needed one addition: a gap after every 8-byte word on the L1 side, to put two image rows side by side.
+- **Checked with** 3 photos at 4x4 and 1 at 6x6. The 11 photos above ran with the earlier version.
+- `make tiles STAGE=first` and the tables in the sections above still use the plain stride 2 layer.
+
+### Keeping data in L1 between layers
+
+`model/gen_fused.py` and `sw/fused.c` (`FLOW=fused`) remove most of the traffic to the second-level SRAM.
+
+| | Weights in MRAM | Weights copied by DMA | saved |
+|---|---|---|---|
+| 4x4, one-way DMA | 2,899,443 | 3,932,969 | 26% |
+| 4x4, two-way DMA | 2,899,851 | 3,934,085 | 26% |
+| 6x6, one-way DMA | 2,028,771 | 3,144,700 | 35% |
+| 6x6, two-way DMA | 2,029,184 | 3,146,173 | 36% |
+
+At 360 MHz, 6x6 with MRAM takes **5.6 ms** (before: 9.0 ms with the one-way DMA, 8.2 ms with the two-way one). The
+accelerator computes 93% of the time (before: 65%). The two-way DMA no longer helps, because there is little left to move.
+
+- **Layers 1 to 13 run in four groups, a few rows at a time.** An inverted bottleneck has six times as many channels in the middle
+  as at its ends. Those large tensors now exist only in L1, as a moving window of rows. Only the small ends pass through L2.
+- **From layer 14 on everything stays in L1.** A depthwise layer writes its result over its own input, seven rows behind.
+  Both operands of an addition sit side by side in L1.
+- **The generator decides everything beforehand:** L1 addresses, the start of every transfer, and what each job waits for. Wally only
+  walks through a list of 126 jobs (279 with copied weights at 6x6). The program shrinks from 95 to 32 KiB.
+- **Traffic:** the DMA moves 1.3 MB of activations and parameters per photo.
+- **Hardware:** unchanged. The driver only sets strides that the accelerator already had.
+- **Copied weights** compete with the activations for the SRAM port, as before: the accelerator needs 2.78 million busy cycles
+  instead of 1.90 million. This is most of the difference between the two columns.
+
+**Checked:** 6 photos, at 4x4 and 6x6, with weights in MRAM and copied, one-way and two-way DMA. All results in L2 were
+bit-identical to the Python model. `CHECK=i/n` also stores tensors that normally stay in L1. At 4x4 this covered every one of them
+from layer 14 on. The groups in layers 1 to 13 are checked at their ends.
+
+### Reading weights ahead
+
+Added after the tables above; they show the state before this change.
+
+N-EUREKA asks for the weights of one group of 32 channels, computes, and only then asks for the next group, so the
+multipliers wait one MRAM latency per group. `mram_read_ahead` (in `rtl/weight_port_adapter.sv`, below the adapter)
+reads the next MRAM words before they are asked for. The accelerator reads the weights of one group of output channels
+front to back once per image patch, so the stage also learns where a run ends and jumps back to its start by itself.
+
+| Whole photo, `FLOW=fused`, one-way DMA, weights in MRAM | off (`AHEAD=0`) | on (8 words, default) | saved |
+|---|---|---|---|
+| 6x6, cycles | 2,029,917 | 1,970,677 | 2.9% |
+| 6x6, 256-bit MRAM reads | 675,236 | 690,268 (15,032 not used) | 2.2% more |
+| 4x4, cycles | 2,899,920 | 2,780,252 | 4.1% |
+| 4x4, 256-bit MRAM reads | 1,088,758 | 1,112,614 (23,856 not used) | 2.2% more |
+
+At 360 MHz, 6x6 now takes 5.5 ms instead of 5.6 ms, and the energy estimate goes from 1.47 to 1.43 mJ
+(`results/goldfish_6x6_mram_1way_fused_readahead.log`). All results in L2 are bit-identical to the Python model.
+
+- **A wrong guess costs no time.** A request for another address than the one read ahead drops the waiting words and is
+  read as before. The cost is the MRAM reads that are thrown away. They are counted (`WEIGHT_DROPS`, control register
+  +0x70) and included in the total, so the energy estimate sees them.
+- **The DMA goes first.** When a DMA wants the MRAM port, the words read ahead are given up at once. Runs with copied
+  weights read no weights from the MRAM and take the same time as before (3,145,935 cycles at 6x6).
+- **Depth.** `READ_AHEAD` (control register +0x68) sets how many words are read ahead, 0 to 16, 8 after reset. On a
+  single 1x1 layer 8 was fastest; `make run AHEAD=n` and `make mobilenet AHEAD=n` set it from software.
+- **Less than hoped.** A cycle profile had shown the multipliers waiting for weight words in 12% of all cycles. Only
+  about a third of that was MRAM latency. The rest is inside N-EUREKA: after the last word of a group it idles about
+  6 cycles before it asks for the next one, and its weight source pauses about 3 cycles shortly after it starts again.
+  Removing that needs a change to N-EUREKA's control.
+
+### Prepared job settings, and weights without the offset pass
+
+Two further changes, measured on top of the read-ahead (whole photo, `FLOW=fused`, one-way DMA, weights in MRAM):
+
+| Cycles per photo | read-ahead only | + prepared job settings | + signed weights (`SIGNED=1`) |
+|---|---|---|---|
+| 6x6 | 1,970,677 | 1,944,228 | 1,935,750 |
+| 4x4 | 2,780,252 | 2,745,409 | 2,625,280 |
+
+- **Prepared job settings (always on).** The accelerator's 24 register values of a job depend only on the network,
+  not on the image. `sw/fused.c` now works them out once before the first image instead of before every job. Software
+  only, results bit-identical, 1.3% fewer cycles.
+- **No offset pass where the zero point is 0 (always on).** N-EUREKA reads weights as unsigned numbers and corrects for
+  their zero point in a separate pass per patch. Additions and the average pooling have zero point 0, so the pass does
+  nothing there. A new configuration bit (27, `NO_OFFSET`) skips it. Bit-identical.
+- **Signed weights (`SIGNED=1`, off by default).** With configuration bit 28 (`SIGNED_W`) the accelerator counts the
+  top bit plane of the weights negative, so weights stored as two's complement need no offset pass at all. TensorFlow's
+  weights use all 256 steps around an arbitrary zero point, so one to five weights per layer (about 80 of 3.6 million)
+  do not fit into -128..127 and are clipped (`mobilenet.signed_weights`). This changes the network slightly: the Python
+  model gets 840 of 1,000 sample photos right instead of 844, the first five answers contain the right one 962 times
+  in both cases. Hardware and Python model stay bit-identical to each other.
+- **What it brings depends on the size.** At 4x4, signed weights save 4.4%. At 6x6 they save 0.4%: there the offset
+  pass mostly ran while the accelerator was waiting for the next image patch anyway. A cycle profile by accelerator
+  state had suggested 13%; time spent in a state is not time saved by removing it.
+- **Checked:** the goldfish photo at 4x4 and 6x6 with and without `SIGNED=1`, and with copied weights; single 1x1, 3x3,
+  depthwise and stride-2 layers with `make run SIGNED=1`. All outputs matched.
+
+### Loading the next inputs early
+
+Added after everything above; the tables above show the state before this change.
+
+A cycle trace of single layers showed what limits the accelerator at 6x6: the memory port for activations, not the
+multipliers. A 1x1 layer needs 36 accesses to load the inputs of one group of 32 channels and computes on them for
+32 cycles; a depthwise layer loads 64 words per image patch and computes for about 50 cycles. After every patch the
+results are scaled and written out, which takes 67 cycles at 6x6, and for 22 of them the port is idle. N-EUREKA started
+to load the inputs of the patch after next only when the next computation began.
+
+With configuration bit 29 (`PREFETCH_TAIL`, `patches/neureka-early-input-load.patch`) that load starts as soon as the
+finished patch's input buffer is free, while its results are scaled and written out. The input features get a source
+of their own in N-EUREKA's streamer, and a priority stage at the memory port lets the scale, bias and output accesses
+go first, so the load only uses cycles that were idle. `make EARLY=0` switches it off.
+
+| Cycles per photo, `FLOW=fused`, one-way DMA, weights in MRAM | before | early loading (default) | early loading + `SIGNED=1` |
+|---|---|---|---|
+| 6x6 | 1,944,228 | 1,831,434 (5.8% fewer) | 1,792,657 (7.8% fewer) |
+| 4x4 | 2,745,409 | 2,737,716 (0.3% fewer) | 2,430,618 (11.5% fewer) |
+
+- **Results are unchanged.** All runs are bit-identical to the Python model; `make check` and `make net` pass with the
+  option on and off.
+- **Where it helps.** At 6x6 the depthwise layers and the pooling get 15 to 18% faster, 1x1 layers and additions 2 to 3%,
+  standard 3x3 nothing. At 4x4 loading a patch is quicker than computing on it, so there was nothing to wait for; with
+  signed weights the computation gets shorter and the two changes together save more than either alone (4.4% + 0.3%
+  alone, 11.5% together).
+- **Cost.** One more address generator with its output register in the streamer, and a 2:1 multiplexer on the
+  288-bit memory port. Not synthesised yet.
+- **Amazon version.** `make f2-image` and `make f2-sim` build their program with the option as well (4x4, two-way DMA,
+  simulated through Amazon's register interface): 2,739,029 cycles per photo with it, 2,746,724 without, and
+  2,431,930 with `SIGNED=1` on top. All three match the reference.
+- **What is left.** At 6x6 a wide 1x1 layer still needs 36 port cycles per 32 computing cycles, so the port stays the
+  limit there. Going further means fewer or wider accesses per group (the port carries 36 bytes, a load uses 32), or a
+  second port on the activation memory.
+
+## Energy estimate
+
+    python3 model/energy.py results/goldfish_6x6_mram_2way.log results/goldfish_6x6_dma_2way.log
+
+This is an estimate, not a measurement. The access counts and cycles come from the simulation of one photo at 6x6. The
+energy figures are published ones for ETH chips. `results/` holds the output of the 6x6 runs with both memory flows
+(`_fused` in the name: data kept in L1 between layers).
+
+| Per photo, 0.8 V, 360 MHz | Weights in MRAM | Weights copied by DMA | saved |
+|---|---|---|---|
+| Data kept in L1, middle values (one-way and two-way DMA) | 1.5 mJ | 1.9 mJ | 23% (range 6 to 30%) |
+| `FLOW=layers`, two-way DMA, middle values | 1.8 mJ | 2.2 mJ | 17% (range 4 to 24%) |
+| `FLOW=layers`, one-way DMA, middle values | 1.9 mJ | 2.2 mJ | 16% (range 3 to 23%) |
+| Paper, https://arxiv.org/abs/2312.14750 | 1.4 mJ | 2.2 mJ (calculated from the other two) | 37% |
+
+- The first row gains from the shorter run time. Its break-even point is 3.9 pJ per MRAM bit (1.5 to 6.0). The notes below use
+  the numbers of `FLOW=layers`.
+- **Computing in place reads the MRAM more.** N-EUREKA reads the weights again for every patch of the image: 21.5 MB per
+  photo, against 3.7 MB when each tile's weights are copied once. This costs about 0.12 mJ. The shorter run time saves
+  about 0.44 mJ and fewer SRAM reads about 0.04 mJ (middle values, two-way DMA).
+- **It depends on the MRAM.** Computing in place saves energy as long as a read costs less than about 3.4 pJ per bit
+  (1.3 to 5.3 over the range of the other values). Siracusa's figures give 0.75 to 0.90 if its MRAM power was
+  measured at full read rate. Vega, an older 22 nm chip, needs about 2.5 for a transfer from MRAM to L2, which would
+  leave about 6%.
+- **Faster first convolution.** Before it, the estimate was 2.1 mJ in MRAM, 2.5 mJ copied and 14% saved. The estimate
+  uses the same power for every computing cycle. The new first layer keeps more processing elements busy, so its real
+  gain may be smaller.
+- **Sources.** Siracusa (16 nm): 332 mW for the cluster, 69 mW or 25% of it for the MRAM, 92 Gbit/s MRAM bandwidth, and
+  1.4 mJ in 7.3 ms on average. Vega (22 nm, https://arxiv.org/abs/2110.09101): 1.4 pJ per byte from L2 to L1, 0.9 for
+  L1, 20 for MRAM. The copy of Vega's table that we could read has the MRAM and HyperRAM rows swapped compared with
+  its text; we follow the text.
+- **Assumptions.** The cluster uses 30 to 70% of its power while the accelerator does not compute. Accelerator cycles
+  spent waiting for weights cost between that and full power. The second one matters most.
+- **Not included.** Wally itself (the figures are for Siracusa's cluster with its own cores), the L2 on its own, leakage
+  outside the cluster and the MRAM's standby power. The totals can count part of the SRAM and DMA energy twice, because
+  the cluster power already contains it (at most 0.2 mJ with weights in MRAM, 0.3 mJ with copied weights).
+
+## Comparison with the paper
+
+**With our own memory flow the 6x6 version is faster than the paper's chip at the same clock: 5.6 ms against 7.3 ms.** With the
+flow that follows the paper it stays slower, 8.2 ms. So the lead comes from the order of the computation, not from
+better hardware, and the chip could probably gain from the same change. Ours is a simulation with an ideal L2, and
+whether Wally and this memory system would reach 360 MHz has not been examined.
+
+Read from the text of https://arxiv.org/abs/2312.14750 through a summarising tool, not from the figures.
+
+| | Paper | Here, 6x6, one-way DMA | Here, 6x6, two-way DMA |
+|---|---|---|---|
+| Time saved, whole network | 27% | 20% | 23% |
+| Time with weights in MRAM, at 360 MHz | 7.3 ms | 9.3 ms | 8.6 ms |
+| Complete trained network with the faster first convolution, weights in MRAM | 7.3 ms | 9.0 ms | 8.2 ms |
+| Same, time saved | 27% | 22% | 25% |
+| **Same network, data kept in L1 between layers (`FLOW=fused`)** | 7.3 ms | **5.6 ms** | **5.6 ms** |
+| Same, time saved | 27% | 35% | 36% |
+| Time with weights copied by DMA | 10.0 ms (calculated from the two numbers above) | 11.7 ms (`FLOW=fused`: 8.7 ms) | 11.1 ms (`FLOW=fused`: 8.7 ms) |
+| 1x1 layer, 6x6 pixels, 224 input channels: speed-up of MRAM over SRAM | 1.3x | 1.55x (224 outputs), 1.45x (32 outputs) | same |
+| 3x3 depthwise, 6x6 pixels, 224 channels: same | about 1.2x | 1.29x | same |
+
+- Same in both, except for `FLOW=fused`: 8-bit weights, 224x224 input, 256 KiB L1, 2 MiB L2, one DMA for weights and activations at 23 Gbit/s
+  (8 bytes per cycle), double buffering, prefetch only with weights in MRAM.
+- Input prefetch started halfway through the computation of a patch in the open N-EUREKA code. That is too late for 6x6.
+  It now starts with the patch. This raised the saving from 13% to 20% at 6x6 and from 15% to 18% at 4x4. We do not
+  know when the chip starts it.
+- The paper says that with double buffering the slowest step sets the latency. It measured the MRAM case on the chip. The
+  text on the DMA case mentions measured transfer energies, so that case looks calculated rather than run. Our numbers
+  come from running both, with job set-up, waiting between layers and SRAM bank conflicts.
+- The paper does not say whether its DMA moves data both ways at once. Our DMA loses to the accelerator when both want
+  the same SRAM bank.
+- The paper does not say whether the classifier and the first convolution are included. With the
+  two-way DMA we get 20% without the classifier and 25% without the first convolution.
+
+## Getting it onto an FPGA
+
+`rtl/fpga_top.sv` is a top level without a test bench: Wally, the accelerator and all memories, with block RAM in place of
+the MRAM. It has been synthesised with the open-source tool Yosys, not with Vivado, and it has not run on a board.
+
+**What had to change** (results and cycle counts are the same as before: 7 single layers, and the complete network at 4x4
+and 6x6)
+
+- N-EUREKA switches clocks off to save power and stores its input buffer and job registers in latches. FPGAs handle both
+  badly. They are now clock enables and flip-flops (`patches/neureka-fpga.patch`, `patches/hwpe-ctrl-fpga.patch`).
+- The MRAM model now reads through output registers on both ports and has byte enables, so it maps to UltraRAM or block RAM.
+- With `AT_MRAM_FPGA` defined, Wally's program RAM is 128 KiB instead of 1 MiB. The MobileNet-V2 program needs 32 KiB (95 KiB with `FLOW=layers`).
+  `make mobilenet FPGA=1` simulates that configuration.
+
+**Size** (`scripts/fpga_size.sh`, UltraScale+)
+
+| Part | LUTs | DSP | 36 Kbit block RAMs | UltraRAMs |
+|---|---|---|---|---|
+| Wally with program RAM and peripherals | 64,000 | 28 | 34 | 0 |
+| Memories and DMA (4 MiB MRAM, 2 MiB L2, 256 KiB L1) | 27,000 | 8 | 576 | 114 |
+| N-EUREKA 4x4 | 431,000 | 137 | 0 | 0 |
+| N-EUREKA 6x6 | 948,000 | 297 | 0 | 0 |
+| **Total 4x4** | **522,000** | 173 | 610 | 114 |
+| **Total 6x6** | **1,039,000** | 333 | 610 | 114 |
+
+The MRAM model sits in UltraRAM. An FPGA without UltraRAM needs about 1,000 more block RAMs instead.
+N-EUREKA was measured in pieces: one processing element (6,978 LUTs), one accumulator (15,769) and the rest (66,871 at
+4x4, 129,493 at 6x6). Optimisation across these borders is missing, and Yosys usually needs more LUTs than Vivado. Expect
+the real numbers to be lower; how much is not known.
+
+**Which FPGA**
+
+| FPGA | LUTs | Block RAMs | 4x4 | 6x6 |
+|---|---|---|---|---|
+| XC7K325T (Genesys 2) | 203,800 | 445 | no | no |
+| ZU19EG, the largest Zynq UltraScale+ | 522,720 | 984 + 128 UltraRAMs | no, 98% of the LUTs | no |
+| VU9P (VCU118) | 1,182,000 | 2,160 + 960 UltraRAMs | yes, 44% of the LUTs, 28% of the block RAM | no, 87% of the LUTs is too full to route reliably |
+| VU47P (Amazon EC2 F2, rented by the hour) | about 1,300,000 | about 2,000 | yes | doubtful, Amazon's own logic takes part of it |
+
+- **Speed:** whether the accelerator reaches a given clock is not known before a Vivado run. It was designed for a chip and
+  does much work per cycle.
+
+## Amazon EC2 F2
+
+The 4x4 design as an image for Amazon's rented FPGA (AMD VU47P). Everything for it is in `aws/`.
+
+**Status:** simulated completely, from the register interface of Amazon's shell to the answer, with the same host program
+that runs on the rented machine. **Not yet done:** a Vivado run (timing, final size) and a run on the real FPGA. Both need
+an AWS account.
+
+**How it works**
+
+- `aws/design/cl_at_mram.sv` fits Amazon's shell. The host uses one interface only: 32-bit registers over PCIe ("OCL",
+  BAR0). `host_soc.sv` has the address map.
+- The design runs at 62.5 MHz, a quarter of Amazon's 250 MHz clock. `CLK_DIV=5` to `8` makes it slower if Vivado cannot meet
+  the timing. `host_bridge.sv` is the crossing between the two clocks.
+- While Wally is held in reset, the host writes weights and program into the MRAM and the photo into the second-level SRAM.
+  Wally then starts from the MRAM: `sw/boot.S` copies the program to the program RAM and jumps to it. Wally's sources are
+  unchanged. Its configuration maps the MRAM a second time at 0x91000000 as cacheable memory, because it does not fetch
+  instructions from the uncached window.
+- `aws/host/run_f2.c` loads the files, starts Wally, prints its output and compares the second-level SRAM with the reference.
+  The MRAM keeps the weights until another image is loaded, so further photos only need `-i` and `-e`.
+
+**Try it in simulation** (about 15 minutes)
+
+```
+git clone --depth 1 -b f2 https://github.com/aws/aws-fpga.git ../aws-fpga
+make f2-sim IMAGE=photo.jpg DMA_WAYS=2 AWS=../aws-fpga
+```
+
+**1. Prepare the files** (any Linux computer with the tools from "Run")
+
+```
+make deps && scripts/fetch_model.sh
+make f2-image IMAGE=photo.jpg DMA_WAYS=2      # build/f2/fused_photo_mram_2/{mram,l2,l2_expect}.bin
+```
+
+**2. Build the image with Vivado** on an ordinary AWS machine without FPGA. Start Amazon's "FPGA Developer AMI" (Ubuntu 24.04,
+Vivado included) on a memory-optimised instance; Amazon asks for at least 4 vCPUs and 32 GiB, a design of this size is better
+off with 64 to 128 GiB. Clone this repository there and run `make deps` in `at-mram/`.
+
+```
+git clone -b f2 https://github.com/aws/aws-fpga.git
+cvw/at-mram/aws/make_cl.sh aws-fpga
+cd aws-fpga && source hdk_setup.sh
+export CL_DIR=$PWD/hdk/cl/developer_designs/cl_at_mram
+cd $CL_DIR/build/scripts
+./aws_build_dcp_from_cl.py -c cl_at_mram --no-encrypt      # several hours; CLK_DIV=5 in front for 50 MHz
+```
+
+Look at the result before going on:
+
+- `build/checkpoints/*.post_route.dcp` without `VIOLATED` in its name: the timing is met. Otherwise build again with a larger
+  `CLK_DIV`. `build/reports/*.post_route_timing.rpt` shows the slowest paths.
+- `build/reports/*.post_synth_memories.rpt`: the MRAM must be in UltraRAM, L2 and L1 in block RAM.
+
+**3. Register the image:** `$AWS_FPGA_REPO_DIR/hdk/scripts/create_afi.py` uploads the result to an S3 bucket and returns an
+"agfi-..." number. It needs an IAM role, see `developer_resources/Setting_up_IAM_roles_for_devkit_use.md` in aws-fpga.
+Then stop the build machine.
+
+**4. Run it** on an f2.6xlarge in the same region (about $2 per hour; stop it afterwards, it costs money while it is idle)
+
+```
+cd aws-fpga && source sdk_setup.sh
+cp -r cvw/at-mram/aws/host ~/run_f2 && cd ~/run_f2 && make
+sudo fpga-load-local-image -S 0 -I agfi-...
+sudo ./run_f2 -m mram.bin -i l2.bin -e l2_expect.bin
+```
+
+The last lines should be "answer: class ...", "0 of 524288 words differ from the reference" and "PASS". At 62.5 MHz one photo
+takes 44 ms (2,739,029 cycles), plus about 4 ms for start-up and printing. With `SIGNED=1` added to `make f2-image`
+it takes 39 ms (2,431,930 cycles); that changes a few weights of the network, see "Prepared job settings, and weights
+without the offset pass".
+
+**Checked in simulation**
+
+| Check | Result |
+|---|---|
+| Complete network, all accesses over Amazon's register interface with random delays, memories random at the start | right answer (class 2, goldfish), all 524,288 words equal the reference, 2,899,903 cycles (3,490,065 with `FLOW=layers`) |
+| Second photo without loading the weights again (with `FLOW=layers`) | all 524,288 words equal the reference |
+| 50 MHz (divider 5), small program: stop in the middle, restart, run twice, wrong addresses, access while Wally runs | as expected, results equal to the reference |
+| Earlier tests after the changes to the memories: 7 single layers, network at 4x4 (two variants) and 6x6 | same results and same cycle counts as before |
+| All sources in Amazon's directory layout read by a second tool (Yosys with slang) | no errors |
+
+**What Vivado may still show:** the timing of the accelerator, and constructs that Verilator and Yosys accept but Vivado does not.
+
+## Changes to third-party code
+
+- Wally: none. Only the configuration differs from rv64gc: external window at 0x90000000 marked as uncached
+  I/O, 1 MiB main memory (128 KiB on an FPGA), GPIO loopback off. The Amazon version also starts from the MRAM.
+- N-EUREKA (`patches/`): the default branch merges weights into the activation port. The patch brings the weights
+  out on their own port and allows more outstanding reads, which the MRAM latency needs. It also adds a signal for
+  the weight word width, and lets the unused d2 weight stride register set the distance between input groups
+  (0 keeps the original behaviour). For 6x6 the padding masks are widened to 64 pixels, and the input buffer's output
+  uses plain vectors instead of interfaces, because Verilator otherwise needs more than 15 GB of memory.
+- N-EUREKA and hwpe-ctrl, for FPGAs: clock enables and flip-flops instead of gated clocks and latches, see above.
+- N-EUREKA bug fix, also in the patch: input prefetch could start twice for one patch, which swapped the two input
+  buffers back and hung the accelerator. It hit every depthwise layer larger than one patch, and 1x1 layers whose last
+  group of output channels has 2 or 3 channels. It now starts once per patch.
+- N-EUREKA bug fix, `patches/neureka-tie-test-mode-pin.patch`: the input buffer memory has a test mode, and the pin
+  that switches it on (`BIST`) was left unconnected. A simulation that starts every signal at zero reads it as off.
+  Started from random values (Verilator `--x-initial unique`, `+verilator+rand+reset+2`) the buffer ignored the image
+  data and the first job of every run was wrong. The pin is now tied to zero; 8 of 8 random starts are correct.
+- N-EUREKA addition, `patches/neureka-signed-weights.patch`: two configuration bits. Bit 27 skips the weight offset
+  pass, bit 28 negates the top bit plane of the weights (the scale stage already had an unused `invert` input).
+- N-EUREKA speed-up, `patches/neureka-early-input-load.patch`: configuration bit 29 lets the load of the next inputs
+  start while results are scaled and written out, see "Loading the next inputs early".
+- N-EUREKA speed-up, also in the patch: input prefetch starts with the weight offset phase of a patch instead of halfway
+  through the accumulations.
+
+## Limits
+
+- The MRAM is a timing model (9-cycle read latency, half-rate array) based on the Siracusa paper. No ECC, wear,
+  power states or energy (see the energy estimate for a calculation). The programming time of 16 cycles per 64-bit word is an assumption.
+- Only 8-bit weights were tested. Stride 2 was only tested with 3x3 kernels, padding 1 and even input sizes.
+- N-EUREKA counts right and bottom padding from the edge of its full input buffer. `sw/main.c` compensates when the
+  last patch is narrower; other drivers need the same correction.
+- Wally, accelerator and memories run on one clock. The only clock-domain crossing is in the Amazon version.
+- N-EUREKA must be soft-cleared before each job. Otherwise a job that follows a prefetch job hangs.

@@ -1,0 +1,290 @@
+diff --git a/rtl/ctrl/neureka_ctrl.sv b/rtl/ctrl/neureka_ctrl.sv
+index 50c2907..732e48f 100644
+--- a/rtl/ctrl/neureka_ctrl.sv
++++ b/rtl/ctrl/neureka_ctrl.sv
+@@ -152,6 +152,7 @@ module neureka_ctrl #(
+   assign config_.filter_mask_right   = reg_file.hwpe_params[NEUREKA_REG_FILTER_MASK][23:16];
+   assign config_.filter_mask_bottom  = reg_file.hwpe_params[NEUREKA_REG_FILTER_MASK][15: 8];
+   assign config_.filter_mask_left    = reg_file.hwpe_params[NEUREKA_REG_FILTER_MASK][ 7: 0];
++  assign config_.prefetch_tail       = reg_file.hwpe_params[NEUREKA_REG_CONFIG0][29];
+   assign config_.signed_weights      = reg_file.hwpe_params[NEUREKA_REG_CONFIG0][28];
+   assign config_.no_weight_offset    = reg_file.hwpe_params[NEUREKA_REG_CONFIG0][27];
+   assign config_.feat_broadcast      = reg_file.hwpe_params[NEUREKA_REG_CONFIG0][26];
+@@ -693,9 +694,30 @@ module neureka_ctrl #(
+   // Load the next subtile while the current one is computed, from the weight offset phase on. The original code waited
+   // until half of the accumulations were done; loading a 6x6 patch then takes longer than the rest of the computation.
+   // Start once per subtile: a second start would swap the buffers back and hang.
+-  assign prefetch_enable = uloop_prefetch & ((state == WEIGHTOFFS) | (state == MATRIXVEC));
++  //
++  // With CONFIG0 bit 29 (prefetch_tail) the load starts earlier still: while the results of the subtile before are
++  // scaled and written out. The memory port is idle for most of that time, and the buffer that held the inputs of the
++  // finished subtile is free. The input features then have their own source in the streamer, which yields the port
++  // to the scale, bias and output accesses.
++  logic early, tail_state, target_buffer_idle, early_load_q;
++  assign early      = config_.prefetch & config_.prefetch_tail & config_.wmem_sel;
++  assign tail_state = (state == NORMQUANT) | (state == NORMQUANT_BIAS) | (state == NORMQUANT_SHIFT) | (state == STREAMOUT) | (state == STREAMOUT_DONE);
++  // the buffer that is not read: it must have left its extract state before it can be loaded again
++  assign target_buffer_idle = infeat_buffer_read_sel_q ? (flags_engine_i.flags_double_infeat_buffer.flags_even_infeat_buffer.state == IB_IDLE)
++                                                       : (flags_engine_i.flags_double_infeat_buffer.flags_odd_infeat_buffer.state  == IB_IDLE);
++  assign prefetch_enable = uloop_prefetch & ((state == WEIGHTOFFS) | (state == MATRIXVEC) | (early & tail_state & (target_buffer_idle | prefetch_started_q)));
+   assign prefetch_pulse = prefetch_enable & ~prefetch_started_q;
+ 
++  // set while a load that started in the tail is under way, so that the buffer is not sent back to idle
++  always_ff @(posedge clk_i or negedge rst_ni) begin : early_load_ff
++    if(~rst_ni)
++      early_load_q <= 0;
++    else if(clear_o | ((state == UPDATEIDX) & state_change))
++      early_load_q <= 0;
++    else if(prefetch_pulse & tail_state)
++      early_load_q <= 1;
++  end
++
+   always_ff @(posedge clk_i or negedge rst_ni) begin : prefetch_started_ff
+     if(~rst_ni)
+       prefetch_started_q <= 0;
+@@ -729,6 +751,7 @@ module neureka_ctrl #(
+   assign ctrl_streamer.ld_st_mux_sel    = (state==STREAMOUT || state==STREAMOUT_DONE) ? ST_SEL : LD_SEL;
+ 
+   assign ctrl_streamer.wmem_sel         = config_.wmem_sel;
++  assign ctrl_streamer.feat_own_source  = early;
+   assign ctrl_streamer.wmem_wide        = config_.filter_mode != NEUREKA_FILTER_MODE_1X1;
+ 
+   /*
+@@ -760,8 +783,10 @@ module neureka_ctrl #(
+   /*
+     implicit_padding_map encodes which of the 8x8 elements in the array are valid (1) and which ones are unused (0).
+   */
+-  assign h_size_in_map = config_.prefetch & ((state==WEIGHTOFFS) | (state==MATRIXVEC)) ? (1 << next_h_size_in) - 1 : (1 << h_size_in) - 1;
+-  assign w_size_in_map = config_.prefetch & ((state==WEIGHTOFFS) | (state==MATRIXVEC)) ? (1 << next_w_size_in) - 1 : (1 << w_size_in) - 1;
++  logic size_of_next;
++  assign size_of_next  = config_.prefetch & ((state==WEIGHTOFFS) | (state==MATRIXVEC) | (early & tail_state & uloop_prefetch));
++  assign h_size_in_map = size_of_next ? (1 << next_h_size_in) - 1 : (1 << h_size_in) - 1;
++  assign w_size_in_map = size_of_next ? (1 << next_w_size_in) - 1 : (1 << w_size_in) - 1;
+   always_comb 
+   begin : padding_from_incomplete_infeat
+     implicit_padding_map = '1;
+@@ -852,6 +877,9 @@ module neureka_ctrl #(
+     binding of datapath control signals
+    */
+ 
++  logic keep_loading;
++  assign keep_loading = tail_state & (early_load_q | prefetch_pulse);
++
+   // input buffer goes to its LOAD state together with the ctrl FSM LOAD state
+   assign ctrl_engine.ctrl_double_infeat_buffer.write = infeat_buffer_write_sel_q;
+   assign ctrl_engine.ctrl_double_infeat_buffer.read  = infeat_buffer_read_sel_q; 
+@@ -864,8 +892,8 @@ module neureka_ctrl #(
+   // input buffer goes to its EXTRACT state autonomously, so goto_extract is bound to 0
+   assign ctrl_engine.ctrl_double_infeat_buffer.ctrl_odd_infeat_buffer.goto_extract = '0;
+   // input buffer goes to its IDLE state when the main FSM enters a state that is not LOAD, WEIGHTOFFS, MATRIXVEC, STREAMIN (or UPDATEIDX, when the 3x3 depthwise mode is used)
+-  assign ctrl_engine.ctrl_double_infeat_buffer.ctrl_odd_infeat_buffer.goto_idle    = (~infeat_buffer_read_sel_d) & ( config_.filter_mode == NEUREKA_FILTER_MODE_3X3_DW ? (state!=LOAD && state!=WEIGHTOFFS && state!=MATRIXVEC && state!=STREAMIN && state!=UPDATEIDX) & state_change :
+-                                                                                                         (state!=LOAD && state!=WEIGHTOFFS && state!=MATRIXVEC && state!=STREAMIN) & state_change );
++  assign ctrl_engine.ctrl_double_infeat_buffer.ctrl_odd_infeat_buffer.goto_idle    = (~infeat_buffer_read_sel_d) & ( config_.filter_mode == NEUREKA_FILTER_MODE_3X3_DW ? (state!=LOAD && state!=WEIGHTOFFS && state!=MATRIXVEC && state!=STREAMIN && state!=UPDATEIDX) & state_change & ~keep_loading :
++                                                                                                         (state!=LOAD && state!=WEIGHTOFFS && state!=MATRIXVEC && state!=STREAMIN) & state_change & ~keep_loading );
+   // the input buffer load length is essentially aligned to the tot_length of the infeat source, with some overhead for what concerns 1x1 mode (FIXME: should be possible to optimize this).
+   assign ctrl_engine.ctrl_double_infeat_buffer.ctrl_odd_infeat_buffer.load_len     =  config_.filter_mode == NEUREKA_FILTER_MODE_1X1 ? INFEAT_BUFFER_SIZE_W*(PE_H-1)+PE_W : INFEAT_BUFFER_SIZE_HW;
+ 
+@@ -879,8 +907,8 @@ module neureka_ctrl #(
+   always_comb begin 
+     ctrl_engine.ctrl_double_infeat_buffer.ctrl_even_infeat_buffer              = ctrl_engine.ctrl_double_infeat_buffer.ctrl_odd_infeat_buffer;
+     ctrl_engine.ctrl_double_infeat_buffer.ctrl_even_infeat_buffer.goto_load    = (!infeat_buffer_write_sel_q) & ( config_.prefetch ? ((state==LOAD) & state_change | (uloop_prefetch & (state!=LOAD))): (state==LOAD) & state_change);
+-    ctrl_engine.ctrl_double_infeat_buffer.ctrl_even_infeat_buffer.goto_idle    = config_.prefetch ? ((infeat_buffer_read_sel_d) & ( config_.filter_mode == NEUREKA_FILTER_MODE_3X3_DW ? (state!=LOAD && state!=WEIGHTOFFS && state!=MATRIXVEC && state!=STREAMIN && state!=UPDATEIDX) & state_change :
+-                                                                                   (state!=LOAD && state!=WEIGHTOFFS && state!=MATRIXVEC && state!=STREAMIN) & state_change )):(state!=LOAD && state!=WEIGHTOFFS && state!=MATRIXVEC && state!=STREAMIN) & state_change ;
++    ctrl_engine.ctrl_double_infeat_buffer.ctrl_even_infeat_buffer.goto_idle    = config_.prefetch ? ((infeat_buffer_read_sel_d) & ( config_.filter_mode == NEUREKA_FILTER_MODE_3X3_DW ? (state!=LOAD && state!=WEIGHTOFFS && state!=MATRIXVEC && state!=STREAMIN && state!=UPDATEIDX) & state_change & ~keep_loading :
++                                                                                   (state!=LOAD && state!=WEIGHTOFFS && state!=MATRIXVEC && state!=STREAMIN) & state_change & ~keep_loading )):(state!=LOAD && state!=WEIGHTOFFS && state!=MATRIXVEC && state!=STREAMIN) & state_change & ~keep_loading ;
+   end
+ 
+   // the NEUREKA array has 36 PEs -- one per each spatial pixel in the output space that it can support (3x3)
+@@ -1117,7 +1145,7 @@ module neureka_ctrl #(
+     end else if(state==UPDATEIDX && state_change==1'b1) begin 
+       if(config_.prefetch) infeat_buffer_read_sel_d  = (~infeat_buffer_read_sel_q);
+     end 
+-    if(config_.prefetch & ((state == WEIGHTOFFS)|(state == MATRIXVEC)))
++    if(config_.prefetch & ((state == WEIGHTOFFS)|(state == MATRIXVEC)|(early & tail_state)))
+       infeat_buffer_write_sel_d = infeat_buffer_write_sel_q ^ prefetch_pulse;
+   end 
+ 
+diff --git a/rtl/neureka_package.sv b/rtl/neureka_package.sv
+index f8156a4..0dc4612 100644
+--- a/rtl/neureka_package.sv
++++ b/rtl/neureka_package.sv
+@@ -367,6 +367,7 @@ package neureka_package;
+     logic                            clear_sink;
+     logic                            wmem_sel;
+     logic                            wmem_wide;   // weight words are 288 bit (3x3 modes)
++    logic                            feat_own_source; // input features have their own source and yield the port to everything else
+     hci_package::hci_streamer_ctrl_t infeat_source_ctrl;
+     hci_package::hci_streamer_ctrl_t weight_source_ctrl;
+     hci_package::hci_streamer_ctrl_t wmem_source_ctrl;
+@@ -462,6 +463,7 @@ package neureka_package;
+     logic        wmem_sel;
+     logic        no_weight_offset; // skip the weight offset pass: the weights' zero point is 0
+     logic        signed_weights;   // weights are two's complement: the top bit plane counts negative
++    logic        prefetch_tail;    // load the next inputs already while results are scaled and written out
+     logic        prefetch;
+     logic        mode_linear;
+     logic        mode_strided;
+diff --git a/rtl/neureka_streamer.sv b/rtl/neureka_streamer.sv
+index a6e7423..737a6df 100644
+--- a/rtl/neureka_streamer.sv
++++ b/rtl/neureka_streamer.sv
+@@ -162,6 +162,51 @@ module neureka_streamer
+     .clk ( clk_i )
+   );
+ 
++  hci_core_intf #(
++    .DW  ( NEUREKA_MEM_BANDWIDTH_EXT ),
++    .UW  ( UW                        ),
++    .IW  ( IW                        ),
++    .EW  ( EW                        ),
++    .EHW ( EHW                       )
++`ifndef SYNTHESIS
++    ,
++    .WAIVE_RSP3_ASSERT ( 1'b1 ),
++    .WAIVE_RSP5_ASSERT ( 1'b1 )
++`endif
++  ) tcdm_first (
++    .clk ( clk_i )
++  );
++  hci_core_intf #(
++    .DW  ( NEUREKA_MEM_BANDWIDTH_EXT ),
++    .UW  ( UW                        ),
++    .IW  ( IW                        ),
++    .EW  ( EW                        ),
++    .EHW ( EHW                       )
++`ifndef SYNTHESIS
++    ,
++    .WAIVE_RSP3_ASSERT ( 1'b1 ),
++    .WAIVE_RSP5_ASSERT ( 1'b1 )
++`endif
++  ) tcdm_second (
++    .clk ( clk_i )
++  );
++  hwpe_stream_intf_stream #(
++    .DATA_WIDTH ( NEUREKA_MEM_BANDWIDTH_EXT )
++`ifndef SYNTHESIS
++    ,
++    .BYPASS_VCR_ASSERT( 1'b1  ),
++    .BYPASS_VDR_ASSERT( 1'b1  )
++`endif
++  ) own_feat (
++    .clk ( clk_i )
++  );
++  hci_streamer_ctrl_t  feat_source_ctrl;
++  hci_streamer_flags_t feat_source_flags;
++  always_comb begin
++    feat_source_ctrl = '0;
++    if(ctrl_i.feat_own_source) feat_source_ctrl = ctrl_i.infeat_source_ctrl;
++  end
++
+   logic wmem_enable, all_source_enable;
+ 
+   assign wmem_enable = (~ctrl_i.ld_st_mux_sel & ctrl_i.wmem_sel & (ctrl_i.ld_which_mux_sel == LD_WEIGHT_SEL)) | (ctrl_i.ld_which_mux_sel == LD_FEAT_WEIGHT_SEL);
+@@ -280,9 +325,65 @@ module neureka_streamer
+     .clear_i        ( clear_i              ),
+     .enable_i       ( 1'b1                 ),
+     .tcdm_target    ( tcdm_prefilter.target       ),
+-    .tcdm_initiator ( tcdm )
++    .tcdm_initiator ( tcdm_first )
++  );
++
++  // Input features on a source of their own (ctrl_i.feat_own_source). It gets the memory port in the cycles that the
++  // other accesses leave free, so the next inputs can be loaded while results are scaled and written out.
++  hci_core_source #(
++    .PASSTHROUGH_FIFO      ( 1                     ),
++    .`HCI_SIZE_PARAM(tcdm) ( `HCI_SIZE_PARAM(tcdm) )
++  ) i_feat_source (
++    .clk_i       ( clk_i                      ),
++    .rst_ni      ( rst_ni                     ),
++    .test_mode_i ( test_mode_i                ),
++    .clear_i     ( clear_i                    ),
++    .enable_i    ( ctrl_i.feat_own_source     ),
++    .tcdm        ( tcdm_second                ),
++    .stream      ( own_feat.source            ),
++    .ctrl_i      ( feat_source_ctrl           ),
++    .flags_o     ( feat_source_flags          )
+   );
+ 
++  // the first input always wins; a read answer goes to the input that was granted the cycle before
++  logic second_gnt, second_read_q;
++  assign second_gnt          = tcdm_second.req & ~tcdm_first.req & tcdm.gnt;
++  assign tcdm.req            = tcdm_first.req | tcdm_second.req;
++  assign tcdm.add            = tcdm_first.req ? tcdm_first.add     : tcdm_second.add;
++  assign tcdm.wen            = tcdm_first.req ? tcdm_first.wen     : tcdm_second.wen;
++  assign tcdm.be             = tcdm_first.req ? tcdm_first.be      : tcdm_second.be;
++  assign tcdm.data           = tcdm_first.req ? tcdm_first.data    : tcdm_second.data;
++  assign tcdm.user           = tcdm_first.req ? tcdm_first.user    : tcdm_second.user;
++  assign tcdm.id             = tcdm_first.req ? tcdm_first.id      : tcdm_second.id;
++  assign tcdm.ecc            = tcdm_first.req ? tcdm_first.ecc     : tcdm_second.ecc;
++  assign tcdm.r_ready        = second_read_q  ? tcdm_second.r_ready : tcdm_first.r_ready;
++  assign tcdm.ereq           = tcdm_first.req ? tcdm_first.ereq    : tcdm_second.ereq;
++  assign tcdm.r_eready       = second_read_q  ? tcdm_second.r_eready : tcdm_first.r_eready;
++  assign tcdm_first.gnt      = tcdm.gnt;
++  assign tcdm_first.r_valid  = tcdm.r_valid & ~second_read_q;
++  assign tcdm_first.r_data   = tcdm.r_data;
++  assign tcdm_first.r_user   = tcdm.r_user;
++  assign tcdm_first.r_id     = tcdm.r_id;
++  assign tcdm_first.r_opc    = tcdm.r_opc;
++  assign tcdm_first.r_ecc    = tcdm.r_ecc;
++  assign tcdm_first.egnt     = tcdm.egnt;
++  assign tcdm_first.r_evalid = tcdm.r_evalid;
++  assign tcdm_second.gnt      = second_gnt;
++  assign tcdm_second.r_valid  = tcdm.r_valid & second_read_q;
++  assign tcdm_second.r_data   = tcdm.r_data;
++  assign tcdm_second.r_user   = tcdm.r_user;
++  assign tcdm_second.r_id     = tcdm.r_id;
++  assign tcdm_second.r_opc    = tcdm.r_opc;
++  assign tcdm_second.r_ecc    = tcdm.r_ecc;
++  assign tcdm_second.egnt     = tcdm.egnt;
++  assign tcdm_second.r_evalid = tcdm.r_evalid;
++  always_ff @(posedge clk_i or negedge rst_ni) begin
++    if(~rst_ni)
++      second_read_q <= 1'b0;
++    else
++      second_read_q <= second_gnt;
++  end
++
+   hci_core_r_valid_filter #(
+     .`HCI_SIZE_PARAM(tcdm_target) ( `HCI_SIZE_PARAM(tcdm) )
+   ) i_tcdm_weight_filter (
+@@ -298,12 +399,12 @@ module neureka_streamer
+   begin : ld_which_ctrl_mux
+     all_source_ctrl = '0;
+     if(ctrl_i.ld_which_mux_sel == LD_FEAT_SEL)
+-      all_source_ctrl = ctrl_i.infeat_source_ctrl;
++      all_source_ctrl = ctrl_i.feat_own_source ? '0 : ctrl_i.infeat_source_ctrl;
+     else if(ctrl_i.ld_which_mux_sel == LD_WEIGHT_SEL) begin
+       all_source_ctrl = ctrl_i.weight_source_ctrl;
+       if(wmem_enable) all_source_ctrl.addressgen_ctrl.tot_len=0;
+     end else if(ctrl_i.ld_which_mux_sel == LD_FEAT_WEIGHT_SEL)
+-      all_source_ctrl = ctrl_i.infeat_source_ctrl;
++      all_source_ctrl = ctrl_i.feat_own_source ? '0 : ctrl_i.infeat_source_ctrl;
+     else if(ctrl_i.ld_which_mux_sel == LD_NORM_SEL)
+       all_source_ctrl = ctrl_i.norm_source_ctrl;
+     else if(ctrl_i.ld_which_mux_sel == LD_STREAMIN_SEL)
+@@ -316,7 +417,7 @@ module neureka_streamer
+       wmem_source_ctrl = ctrl_i.wmem_source_ctrl;
+   end
+ 
+-  assign flags_o.feat_source_flags = all_source_flags;
++  assign flags_o.feat_source_flags = ctrl_i.feat_own_source ? feat_source_flags : all_source_flags;
+   assign flags_o.norm_source_flags = all_source_flags;
+   assign flags_o.weight_source_flags = ctrl_i.wmem_sel ? wmem_source_flags : all_source_flags;
+   assign flags_o.tcdm_fifo_empty = tcdm_fifo_flags.empty;
+@@ -339,7 +440,15 @@ module neureka_streamer
+     .pop_o   ( virt_source.source      )
+   );
+ 
+-  hwpe_stream_assign i_assign_feat     ( .push_i (virt_source[0].sink), .pop_o ( feat_o            ) );
++  hwpe_stream_mux_static i_feat_source_mux (
++    .clk_i   ( clk_i                  ),
++    .rst_ni  ( rst_ni                 ),
++    .clear_i ( clear_i                ),
++    .sel_i   ( ctrl_i.feat_own_source ),
++    .push_0_i( virt_source[0].sink    ),
++    .push_1_i( own_feat.sink          ),
++    .pop_o   ( feat_o                 )
++  );
+   hwpe_stream_assign i_assign_weight   ( .push_i (virt_source[1].sink), .pop_o ( weight[0].source  ) );
+   hwpe_stream_assign i_assign_norm     ( .push_i (virt_source[2].sink), .pop_o ( norm_o            ) );
+   hwpe_stream_assign i_assign_streamin ( .push_i (virt_source[3].sink), .pop_o ( streamin_o        ) );

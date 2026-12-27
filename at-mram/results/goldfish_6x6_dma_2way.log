@@ -1,0 +1,79 @@
+MobileNet-V2, weights dma: 64 layers, 358 tiles, 3691648 bytes of MRAM, 1600640 bytes of L2; DMA moves 14587368 bytes of activations and parameters, 3689728 bytes of weights
+expected answer: class 2 (248), 1 (173), 398 (141), 394 (138), 393 (127)
+  layer 1: 164664 cycles, accelerator busy 147092, 3x3 stride 1, 112x112, 16 to 32 (2x2 pixel blocks)
+  layer 2: 100140 cycles, accelerator busy 71171, 3x3 depthwise stride 1, 112x112, 32 to 32
+  layer 3: 79106 cycles, accelerator busy 48460, 1x1 stride 1, 112x112, 32 to 16
+  layer 4: 238301 cycles, accelerator busy 170745, 1x1 stride 1, 112x112, 16 to 96
+  layer 5: 252388 cycles, accelerator busy 200238, 3x3 depthwise stride 2, 56x56, 96 to 96
+  layer 6: 58351 cycles, accelerator busy 30694, 1x1 stride 1, 56x56, 96 to 24
+  layer 7: 95490 cycles, accelerator busy 74246, 1x1 stride 1, 56x56, 24 to 144
+  layer 8: 120205 cycles, accelerator busy 90413, 3x3 depthwise stride 1, 56x56, 144 to 144
+  layer 9: 83479 cycles, accelerator busy 46067, 1x1 stride 1, 56x56, 144 to 24
+  layer 10: 35244 cycles, accelerator busy 22118, addition as 1x1 stride 1, 56x56, 48 to 24
+  layer 11: 95480 cycles, accelerator busy 74246, 1x1 stride 1, 56x56, 24 to 144
+  layer 12: 108436 cycles, accelerator busy 88704, 3x3 depthwise stride 2, 28x28, 144 to 144
+  layer 13: 24147 cycles, accelerator busy 12743, 1x1 stride 1, 28x28, 144 to 32
+  layer 14: 36310 cycles, accelerator busy 23642, 1x1 stride 1, 28x28, 32 to 192
+  layer 15: 41497 cycles, accelerator busy 29026, 3x3 depthwise stride 1, 28x28, 192 to 192
+  layer 16: 31687 cycles, accelerator busy 15436, 1x1 stride 1, 28x28, 192 to 32
+  layer 17: 13119 cycles, accelerator busy 6228, addition as 1x1 stride 1, 28x28, 64 to 32
+  layer 18: 36303 cycles, accelerator busy 23659, 1x1 stride 1, 28x28, 32 to 192
+  layer 19: 41489 cycles, accelerator busy 29032, 3x3 depthwise stride 1, 28x28, 192 to 192
+  layer 20: 31666 cycles, accelerator busy 15436, 1x1 stride 1, 28x28, 192 to 32
+  layer 21: 13106 cycles, accelerator busy 6228, addition as 1x1 stride 1, 28x28, 64 to 32
+  layer 22: 36301 cycles, accelerator busy 23656, 1x1 stride 1, 28x28, 32 to 192
+  layer 23: 37427 cycles, accelerator busy 27308, 3x3 depthwise stride 2, 14x14, 192 to 192
+  layer 24: 17237 cycles, accelerator busy 10713, 1x1 stride 1, 14x14, 192 to 64
+  layer 25: 34449 cycles, accelerator busy 25802, 1x1 stride 1, 14x14, 64 to 384
+  layer 26: 30032 cycles, accelerator busy 19897, 3x3 depthwise stride 1, 14x14, 384 to 384
+  layer 27: 30937 cycles, accelerator busy 20437, 1x1 stride 1, 14x14, 384 to 64
+  layer 28: 12771 cycles, accelerator busy 7446, addition as 1x1 stride 1, 14x14, 128 to 64
+  layer 29: 34449 cycles, accelerator busy 25804, 1x1 stride 1, 14x14, 64 to 384
+  layer 30: 30035 cycles, accelerator busy 19901, 3x3 depthwise stride 1, 14x14, 384 to 384
+  layer 31: 30934 cycles, accelerator busy 20433, 1x1 stride 1, 14x14, 384 to 64
+  layer 32: 12782 cycles, accelerator busy 7449, addition as 1x1 stride 1, 14x14, 128 to 64
+  layer 33: 34433 cycles, accelerator busy 25804, 1x1 stride 1, 14x14, 64 to 384
+  layer 34: 30022 cycles, accelerator busy 19896, 3x3 depthwise stride 1, 14x14, 384 to 384
+  layer 35: 30935 cycles, accelerator busy 20437, 1x1 stride 1, 14x14, 384 to 64
+  layer 36: 12778 cycles, accelerator busy 7446, addition as 1x1 stride 1, 14x14, 128 to 64
+  layer 37: 34464 cycles, accelerator busy 25804, 1x1 stride 1, 14x14, 64 to 384
+  layer 38: 30033 cycles, accelerator busy 19901, 3x3 depthwise stride 1, 14x14, 384 to 384
+  layer 39: 42258 cycles, accelerator busy 30508, 1x1 stride 1, 14x14, 384 to 96
+  layer 40: 65497 cycles, accelerator busy 52728, 1x1 stride 1, 14x14, 96 to 576
+  layer 41: 40861 cycles, accelerator busy 30257, 3x3 depthwise stride 1, 14x14, 576 to 576
+  layer 42: 61131 cycles, accelerator busy 45062, 1x1 stride 1, 14x14, 576 to 96
+  layer 43: 23406 cycles, accelerator busy 16004, addition as 1x1 stride 1, 14x14, 192 to 96
+  layer 44: 65481 cycles, accelerator busy 52723, 1x1 stride 1, 14x14, 96 to 576
+  layer 45: 40854 cycles, accelerator busy 30254, 3x3 depthwise stride 1, 14x14, 576 to 576
+  layer 46: 61125 cycles, accelerator busy 45041, 1x1 stride 1, 14x14, 576 to 96
+  layer 47: 23407 cycles, accelerator busy 16005, addition as 1x1 stride 1, 14x14, 192 to 96
+  layer 48: 65478 cycles, accelerator busy 52723, 1x1 stride 1, 14x14, 96 to 576
+  layer 49: 37538 cycles, accelerator busy 28708, 3x3 depthwise stride 2, 7x7, 576 to 576
+  layer 50: 44438 cycles, accelerator busy 33479, 1x1 stride 1, 7x7, 576 to 160
+  layer 51: 70372 cycles, accelerator busy 59512, 1x1 stride 1, 7x7, 160 to 960
+  layer 52: 27655 cycles, accelerator busy 20761, 3x3 depthwise stride 1, 7x7, 960 to 960
+  layer 53: 70188 cycles, accelerator busy 55373, 1x1 stride 1, 7x7, 960 to 160
+  layer 54: 26486 cycles, accelerator busy 18844, addition as 1x1 stride 1, 7x7, 320 to 160
+  layer 55: 70370 cycles, accelerator busy 59512, 1x1 stride 1, 7x7, 160 to 960
+  layer 56: 27652 cycles, accelerator busy 20758, 3x3 depthwise stride 1, 7x7, 960 to 960
+  layer 57: 70205 cycles, accelerator busy 55374, 1x1 stride 1, 7x7, 960 to 160
+  layer 58: 26474 cycles, accelerator busy 18845, addition as 1x1 stride 1, 7x7, 320 to 160
+  layer 59: 70454 cycles, accelerator busy 59586, 1x1 stride 1, 7x7, 160 to 960
+  layer 60: 27656 cycles, accelerator busy 20758, 3x3 depthwise stride 1, 7x7, 960 to 960
+  layer 61: 129980 cycles, accelerator busy 111093, 1x1 stride 1, 7x7, 960 to 320
+  layer 62: 171031 cycles, accelerator busy 153716, 1x1 stride 1, 7x7, 320 to 1280
+  layer 63: 115677 cycles, accelerator busy 0, average pooling on Wally
+  layer 64: 245052 cycles, accelerator busy 119210, 1x1 stride 1, 1x1, 1280 to 1008
+  block cycles            3901538
+  of which accelerator    2760592
+  of which waiting for DMA before a tile 589319
+  256-bit reads from MRAM 0
+  accelerator SRAM accesses 1899360
+answer: class 2 (248), 1 (173), 398 (141), 394 (138), 393 (127)
+[tb] program exit code 0 after 4017516 cycles
+[tb] second-level SRAM: 0 of 262144 words differ from the reference
+[tb] PASS
+- /home/user/at-mram-sim/tb/tb_at_mram.sv:77: Verilog $finish
+- S i m u l a t i o n   R e p o r t: Verilator 5.053 devel
+- Verilator: $finish at 8us; walltime 1703.535 s; speed 4.717 ns/s
+- Verilator: cpu 1687.748 s on 1 threads; allocated 20 MB

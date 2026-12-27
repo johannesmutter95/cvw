@@ -34,3 +34,7 @@ ignore = [
   "B9",             # overly opinionated rules
   "RUF005",         # iterable unpacking in list
 ]
+
+[lint.per-file-ignores]
+# generator scripts of the at-MRAM simulation: short lambdas and closures used inside their loop
+"at-mram/model/*.py" = ["E731", "B023"]

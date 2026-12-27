@@ -1,0 +1,22 @@
+--- a/rtl/input_buffer/neureka_input_buffer.sv	2026-12-26 20:25:38.685462338 +0000
++++ b/rtl/input_buffer/neureka_input_buffer.sv	2026-12-26 20:25:38.683895409 +0000
+@@ -89,7 +89,7 @@
+     .waddr_i        ( scm_waddr        ),
+     .wdata_i        ( scm_wdata        ),
+     .infeat_buffer_o ( scm_infeat_buffer ),
+-    .BIST           (                  ),
++    .BIST           ( 1'b0             ),
+     .CSN_T          (                  ),
+     .WEN_T          (                  ),
+     .A_T            (                  ),
+--- a/rtl/input_buffer/neureka_input_buffer_newer.sv	2026-12-26 20:25:38.688126950 +0000
++++ b/rtl/input_buffer/neureka_input_buffer_newer.sv	2026-12-26 20:25:38.686808588 +0000
+@@ -82,7 +82,7 @@
+     .waddr_i        ( scm_waddr        ),
+     .wdata_i        ( scm_wdata        ),
+     .infeat_buffer_o ( scm_infeat_buffer ),
+-    .BIST           (                  ),
++    .BIST           ( 1'b0             ),
+     .CSN_T          (                  ),
+     .WEN_T          (                  ),
+     .A_T            (                  ),
