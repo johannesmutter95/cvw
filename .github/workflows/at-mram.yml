@@ -81,13 +81,16 @@ jobs:
         make check-tcdm               # the activation memory alone: promised slots, random accesses
         make check JITTER=1           # the same with random memory timing
         make check-tiles JITTER=1
+        make check-random COUNT=20    # layers of random shape and options
 
     - name: Whole photo
       if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       working-directory: at-mram
       run: |
         scripts/fetch_model.sh
-        PATH="$HOME/verilator/bin:$PATH" make check-photo
+        export PATH="$HOME/verilator/bin:$PATH"
+        make check-photo
+        make check-random COUNT=100 RJITTER=1 RSEED="$(date +%j)"   # other layers every night; the log names the seed
 
     - name: Keep the build log if something failed
       if: failure()

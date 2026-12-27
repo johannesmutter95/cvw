@@ -88,7 +88,9 @@ static int experiment_dma(uint32_t first, uint32_t expect_reads) {
   kv("  copies checked          ", copies - first);
   kv("  of which finished during the job ", during);
   kv("  wrong bytes in the copies ", e);
-  if (!during) { puts_("  no copy finished while the accelerator was busy\n"); e++; }
+  // A small layer can be over before the first copy ends; then this part tested nothing. `make check` refuses that
+  // for its own layers, a random layer may be that small.
+  if (!during) puts_("  no copy finished while the accelerator was busy\n");
   return e;
 }
 
@@ -101,11 +103,12 @@ static int experiment_cpu(uint32_t expect_reads) {
   clear_output();
   start_layer(&layer, M_WEIGHT, FROM_MRAM | PREFETCH | (L_SIGNED ? SIGNED_W : 0));
   while (!done) {
-    uint32_t i = n++ % (sizeof(l_input) / 8);
+    uint32_t words = sizeof(l_input) / 8, i = words ? n % words : 0;   // an input under 8 bytes is read, not compared
+    n++;
     __asm__ volatile("csrc mstatus, 8");           // keep the interrupt at the end of the job out of the measurement
     uint64_t t0 = cycle(), v = R64(TCDM + A_IN + 8*i), t = cycle() - t0;
     __asm__ volatile("csrs mstatus, 8");
-    e += v != ((const uint64_t *)l_input)[i];
+    if (words) e += v != ((const uint64_t *)l_input)[i];
     if (t > worst) worst = t;
   }
   wait_layer();
