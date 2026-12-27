@@ -103,12 +103,12 @@ mobilenet: $(B)/obj/Vtb_at_mram
 #                  Amazon's register interface (AWS= directory of aws-fpga, CLK_DIV=)
 CLK_DIV ?= 4
 AWS ?=
-F2 = build/f2/$(FLOW)_$(basename $(notdir $(IMAGE)))_$(WEIGHTS)_$(DMA_WAYS)
+F2 = build/f2/$(FLOW)_$(basename $(notdir $(IMAGE)))_$(WEIGHTS)_$(DMA_WAYS)$(if $(filter 1,$(SIGNED)),_signed)$(if $(filter 1,$(EARLY)),_early)
 S  = build/f2/sim_$(CLK_DIV)
 f2-image:
 	python3 $(MN_GEN) --model $(MODEL) --image $(IMAGE) --weights $(WEIGHTS) --dma-ways $(DMA_WAYS) --pe 4 --dir $(F2)
 	$(CC_RV) -DPE_DIM=4 -DTWO_WAY=$(if $(filter 2,$(DMA_WAYS)),1,0) -I$(F2) -Isw -Wl,--defsym=_stack_top=0x80020000 -T sw/link.ld \
-	  sw/crt0.S sw/$(MN_PROG).c -o $(F2)/program.elf
+	  $(ADEF) sw/crt0.S sw/$(MN_PROG).c -o $(F2)/program.elf
 	$(CC_RV) -Wl,-Ttext=0x913C0000,-e_boot sw/boot.S -o $(F2)/boot.elf
 	$(CROSS)objcopy -O binary $(F2)/program.elf $(F2)/program.bin
 	$(CROSS)objcopy -O binary -j .text $(F2)/boot.elf $(F2)/boot.bin

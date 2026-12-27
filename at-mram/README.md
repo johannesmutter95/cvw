@@ -392,8 +392,9 @@ go first, so the load only uses cycles that were idle. `make EARLY=0` switches i
   alone, 11.5% together).
 - **Cost.** One more address generator with its output register in the streamer, and a 2:1 multiplexer on the
   288-bit memory port. Not synthesised yet.
-- **Not in the Amazon version yet.** `make f2-image` builds its program without the option, because that path was not
-  simulated again.
+- **Amazon version.** `make f2-image` and `make f2-sim` build their program with the option as well (4x4, two-way DMA,
+  simulated through Amazon's register interface): 2,739,029 cycles per photo with it, 2,746,724 without, and
+  2,431,930 with `SIGNED=1` on top. All three match the reference.
 - **What is left.** At 6x6 a wide 1x1 layer still needs 36 port cycles per 32 computing cycles, so the port stays the
   limit there. Going further means fewer or wider accesses per group (the port carries 36 bytes, a load uses 32), or a
   second port on the activation memory.
@@ -579,7 +580,9 @@ sudo ./run_f2 -m mram.bin -i l2.bin -e l2_expect.bin
 ```
 
 The last lines should be "answer: class ...", "0 of 524288 words differ from the reference" and "PASS". At 62.5 MHz one photo
-takes 46 ms (2,899,903 cycles), plus about 4 ms for start-up and printing.
+takes 44 ms (2,739,029 cycles), plus about 4 ms for start-up and printing. With `SIGNED=1` added to `make f2-image`
+it takes 39 ms (2,431,930 cycles); that changes a few weights of the network, see "Prepared job settings, and weights
+without the offset pass".
 
 **Checked in simulation**
 
