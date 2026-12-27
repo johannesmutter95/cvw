@@ -748,6 +748,19 @@ the test fails (7 complaints). `make check`, `check-tiles`, random timing, 10 ra
 the accelerator's cycle counts are unchanged. The whole photo takes 2,741,042 cycles instead of 2,737,716 (+0.1%),
 because the interrupt routine and the photo program each read one more register per job.
 
+## Feature register
+
+Taken from Cheshire's `hw_features`. The read-only register `FEATURES` (+0x80) says what the hardware is: rows and
+columns of processing elements, the most words the read-ahead takes, whether signed weights and early input loading
+exist, whether it is the FPGA build, the sizes of the two memories, a version, and 0xA7 in the top byte so that a
+program can tell the register is there. `platform_init()` in `sw/driver.h` compares it with what the program was
+compiled for and stops with exit code 98 and one line of text if they differ.
+
+Tried with the check taken out: a program for 6x6 on the 4x4 hardware gets 1,789 of 4,096 output bytes wrong and says
+nothing else. A program for 4x4 on the 6x6 hardware computed the plain 1x1 layer correctly; padded layers were not
+tried, and their padding is counted from the edge of the array, so the check asks for the same size in both
+directions. The Amazon host program does not read the register yet: it reaches only its own registers.
+
 ## Changes to third-party code
 
 - Wally: none. Only the configuration differs from rv64gc: external window at 0x90000000 marked as uncached

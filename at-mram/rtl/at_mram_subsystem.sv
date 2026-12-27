@@ -28,6 +28,15 @@
 //                          4 weight read beyond the end of the MRAM (it wraps around)
 //                          5 copy of the fast DMA that would leave the MRAM or the activation SRAM (it does not start)
 //                        bit 63 (read and write): 1 = an error also raises the interrupt, IRQ_STATUS bit 1, write 1 to clear
+//     +0x80 FEATURES     read only, what this hardware is:
+//                          bits  7:0   rows of processing elements      bits 15:8   columns
+//                          bits 20:16  most MRAM words READ_AHEAD takes (16)
+//                          bit  24     weights may be stored signed (CONFIG0 bits 27 and 28)
+//                          bit  25     early input loading (CONFIG0 bit 29)
+//                          bit  26     built for an FPGA (AT_MRAM_FPGA)
+//                          bits 39:32  version of this register map (1)
+//                          bits 47:40  log2 of the activation SRAM in bytes (18)   bits 55:48  of the MRAM (22)
+//                          bits 63:56  0xA7, so that a program can tell the register is there
 // The CPU cannot reach beyond a memory without being counted. The accelerator can, on purpose: its addresses in the
 // activation SRAM wrap around at the end, which the photo program uses as a ring (model/gen_fused.py), and for a padded
 // layer it reads from before the buffer. Wally ignores the error response of its bus, so hresp_o stays 0.
@@ -68,7 +77,14 @@ module at_mram_subsystem #(
   typedef enum logic [1:0] {S_IDLE, S_REQ, S_RESP} state_e;
   localparam int unsigned TCDM_BYTES = 256*1024;
   localparam int unsigned MRAM_BYTES = 4*1024*1024;
-  localparam int unsigned LAST_REG   = 15;          // index (offset/8) of the last control register
+  localparam int unsigned LAST_REG   = 16;          // index (offset/8) of the last control register
+
+`ifdef AT_MRAM_FPGA
+  localparam logic IS_FPGA = 1'b1;
+`else
+  localparam logic IS_FPGA = 1'b0;
+`endif
+  localparam logic [63:0] FEATURES = {8'hA7, 8'($clog2(MRAM_BYTES)), 8'($clog2(TCDM_BYTES)), 8'd1, 5'b0, IS_FPGA, 2'b11, 3'b0, 5'd16, 8'(PE_W), 8'(PE_H)};
 
   // Is anything at this address of the window? The two words at 0x9FFFF0 belong to the console outside.
   function automatic logic nothing_there(input logic [24:0] a);
@@ -308,6 +324,7 @@ module at_mram_subsystem #(
     13'd13:  ctrl_rdata = 64'(ahead_q);
     13'd14:  ctrl_rdata = wdrop_cnt_q;
     13'd15:  ctrl_rdata = {err_irq_en_q, 27'b0, err_info_q};
+    13'd16:  ctrl_rdata = FEATURES;
     default: ctrl_rdata = '0;
   endcase
   always_ff @(posedge clk_i) hold_q <= bad_q ? '0 : (region_q == R_MRAM) ? mram_rdata : ctrl_rdata;

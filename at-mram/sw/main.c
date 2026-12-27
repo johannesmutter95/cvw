@@ -151,8 +151,8 @@ static int experiment_errors(void) {
   R64(TCDM + sram) = ~first;                                    // ... and a write changes nothing
   e += expect_error("CPU write behind the activation SRAM", 2, sram);
   e += R64(TCDM) != first;
-  e += R64(CTRL + 0x80) != 0;
-  e += expect_error("read of a control register that does not exist", 2, 0x810080);
+  e += R64(CTRL + 0x88) != 0;
+  e += expect_error("read of a control register that does not exist", 2, 0x810088);
   e += R64(WIN + 0xA00000) != 0;
   e += expect_error("read between the registers and the end of the window", 2, 0xA00000);
   dma_start(sram - 32, M_WEIGHT, 64);                           // would end 32 bytes behind the SRAM
@@ -209,6 +209,10 @@ static int cpu_reference(void) {
 int main(void) {
   int fail = 0;
   platform_init();
+  if (L_SIGNED) check_features(F_SIGNED);
+  if (F_AHEAD(FEATURES) != 16 || (FEATURES >> 40 & 255) != 18 || (FEATURES >> 48 & 255) != 22) { puts_("feature register: wrong sizes\n"); fail++; }
+  FEATURES = 0;                                  // read only: a write changes nothing
+  if (F_MAGIC(FEATURES) != 0xA7) { puts_("feature register changed by a write\n"); fail++; }
 #ifdef AHEAD
   READ_AHEAD = AHEAD;   // make ... AHEAD=0 switches the read-ahead of weights off
 #endif
