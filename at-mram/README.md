@@ -674,6 +674,51 @@ and found its own 99.8% right and never in time. Counted the same way on the who
 So the weight side has nothing left to give. 16 words are slower than 8 because the extra reads get in the way of
 real ones, the effect Cache-22 describes for prefetches that compete with misses.
 
+## Random layers and bus rules
+
+Two checks taken from the test environments of other RISC-V cores:
+[core-v-verif](https://github.com/openhwgroup/core-v-verif) and [cv32e40p](https://github.com/openhwgroup/cv32e40p)
+(OpenHW), with [CVA6](https://github.com/openhwgroup/cva6), [Cheshire](https://github.com/pulp-platform/cheshire) and
+[BOOM](https://github.com/riscv-boom/riscv-boom) read alongside. Their processors have nothing for this design, for
+the reason given above: the accelerator is busy for 93% of a photo.
+
+**Random layers** (`make check-random COUNT=20 RSEED=1`, `RJITTER=1` adds random memory timing; `scripts/random_layers.py`).
+Those cores are tested with programs drawn at random (riscv-dv, csmith). The counterpart here is a layer drawn at
+random: kernel, padding, stride, weight order, signed weights, read-ahead depth, early loading, and sizes taken
+mostly from the edges, that is channel counts next to multiples of 32 and image sizes next to multiples of the patch.
+Both bugs found in N-EUREKA so far sat at such an edge. Each layer is one `make run`; a failure prints the line that
+repeats it. 105 layers ran (45 from seed 1, 60 from seed 2 with random timing), and every output byte matched.
+
+The first runs failed eight times. Seven were faults of the test program, not of the hardware: a job of a few hundred
+cycles ends before a DMA copy can end "during the job" (now a note; `make check` still demands it of its own layers),
+and an input shorter than 8 bytes made the CPU read test divide by zero. The eighth is the bus rule described below.
+
+**Bus rules** (`tb/checks.sv`, in every simulation). The tests compare bytes at the end of a job. These checks watch
+the wires in every cycle and stop the simulation where a rule breaks, with its name. They are bound to the modules
+from outside; the files in `rtl/` are unchanged and the FPGA scripts leave the file out.
+
+| Where | Rule |
+| --- | --- |
+| Activation memory | a bank serves one port per cycle; a grant needs a request; the nine words of the accelerator port lie in nine banks; no port reaches beyond the end of the memory (it would wrap around silently); the CPU never waits longer than promised; no port waits more than 4,096 cycles |
+| MRAM | credits, reads under way and words waiting always add up to 16; no read or CPU access beyond the end; a word that is shown stays until it is taken |
+| Weight port | a weight word stays until the accelerator takes it; a request that was not granted comes back for the same word |
+| MRAM read port | it changes owner only while no answer is outstanding; no answer is taken that nobody asked for |
+| Whole subsystem | a busy accelerator that touches no memory for 20,000 cycles, or a CPU access that waits that long, is reported as stuck at once instead of at the time limit |
+
+All rules hold in `make check`, `check-tiles`, with random timing, and in the 105 random layers. One had to be
+written differently than planned. The bus these blocks use says that a request stays up until it is granted. In one
+random layer with random timing N-EUREKA's weight source took a request back for 25 cycles, because the multipliers
+could not take weights, and then asked again for the same word. The weight adapter copes with that, and the outputs
+were right. A memory that starts work on a request before it grants it would not cope. The rule now checked is the one the
+adapter needs, and the test bench prints how often a request was taken back.
+
+**Lines never reached.** With Verilator's line coverage (`make run VERILATOR="verilator --coverage-line" B=build/cov
+SIMARGS=+verilator+coverage+file+build/cov/c.dat`, then `verilator_coverage --annotate`; about fifteen times slower) the
+first four layers of `make check` reach every line of `rtl/` except the second-level DMA, which only the tiles use.
+In N-EUREKA's control they never reach four things: loading the accumulators from memory before a job (`STREAMIN`),
+output without scaling (32 bit), and the wait states `UPDATEIDX_WAIT` and `NORMQUANT_SHIFT`. The driver uses none of
+them, so they are untested here, not known to be wrong.
+
 ## Changes to third-party code
 
 - Wally: none. Only the configuration differs from rv64gc: external window at 0x90000000 marked as uncached
