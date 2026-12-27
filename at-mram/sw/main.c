@@ -82,6 +82,13 @@ int main(void) {
   uint64_t t0 = cycle();
   copy_to_window(MRAM + M_WEIGHT, l_weight, sizeof(l_weight));
   kv("MRAM programming cycles   ", cycle() - t0);
+  // a write of one byte must leave the other seven bytes of the word alone
+  uint64_t word = R64(MRAM + M_WEIGHT + 8);
+  volatile uint8_t *byte = (volatile uint8_t *)(MRAM + M_WEIGHT + 8 + 5);
+  uint8_t old = *byte;
+  *byte = (uint8_t)~old;
+  if (R64(MRAM + M_WEIGHT + 8) != (word ^ (0xFFUL << 40))) { puts_("byte write to the MRAM failed\n"); fail++; }
+  *byte = old;
   MRAM_LOCK = 1;
   for (uint32_t i = 0; i < sizeof(l_weight) / 8; i++)
     fail += R64(MRAM + M_WEIGHT + 8*i) != ((const uint64_t *)l_weight)[i];

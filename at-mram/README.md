@@ -39,6 +39,8 @@ Wally's own tool chain and `setup.sh` are not needed.
 
     make deps                      # pinned PULP sources + the patches, into deps/
     make check                     # one layer of every kind, about a minute after the first build
+    make check-tiles               # four tiled blocks through the second-level memory and its DMA
+    make check JITTER=1            # the same checks with random memory timing, see "Tests of the tests"
     make run                       # 8x8 pixels, 64 -> 64 channels
     make run H=7 W=5 KIN=40 KOUT=24 SEED=3
     make run KERNEL=3 PAD=1        # 3x3; KERNEL=3dw for depthwise; H and W are the output size
@@ -595,6 +597,56 @@ without the offset pass".
 | All sources in Amazon's directory layout read by a second tool (Yosys with slang) | no errors |
 
 **What Vivado may still show:** the timing of the accelerator, and constructs that Verilator and Yosys accept but Vivado does not.
+
+## Tests of the tests
+
+Three checks taken from the [Cache-22](https://github.com/IamSid44/Cache-22) project, a teaching processor whose
+verification is its strongest part. Its hardware (caches, prefetchers, a second cache level, out-of-order execution)
+has little to offer here: Wally already has larger caches and a better branch predictor, and the accelerator is busy
+for 93% of a photo (6x6), so a faster processor could save 7% at most.
+
+**Random timing** (`make check JITTER=1`, any seed, any target that simulates). The MRAM refuses a quarter of its read
+grants and shows each word up to three cycles late; the activation memory refuses a quarter of the grants of the
+accelerator and of each DMA port. Every output byte must stay the same. The layers pass with seeds 1, 2 and 3, the four
+tiled blocks with seeds 1 and 5, and the whole photo with seed 1. The hooks are in `rtl/mram_model.sv` and `rtl/tcdm.sv` under `ifdef VERILATOR`
+(`tb/sim_jitter.sv`); without `+jitter=` the cycle counts are the same as before, checked on the whole photo (2,737,716).
+
+**Planted bugs** (`scripts/mutation.py`, about an hour; `--photo` adds the nightly test). 27 bugs are planted one at a
+time, each a one-line change: 23 in the files of `rtl/`, 4 in our changes to N-EUREKA. A bug that no test notices is a
+hole in the tests.
+
+| | Bugs noticed, of 27 |
+| --- | ---: |
+| `make check` as it was (six layers) | 11 |
+| with `make check-tiles` (four tiled blocks, 16 seconds; they existed but ran in no automatic check) | 17 |
+| with the cycle counts compared and a one-byte write to the MRAM | 19 |
+| with the nightly whole photo | 20 |
+
+Random timing noticed none that the normal timing had missed. The seven that nothing notices:
+
+| Bug | What it shows |
+| --- | --- |
+| The MRAM read port changes owner while answers are outstanding; read-ahead does not make way for the DMA; the accelerator sees an answer that was the DMA's | No program lets the accelerator and a DMA use the MRAM at the same time, so the logic that keeps them apart has never run. |
+| The kept MRAM word survives the end of a job | Harmless unless the weights are rewritten between two 3x3 jobs; no test does that. |
+| An early load starts although its buffer is still in use | The guard never decides anything in a layer, a tile or the photo. Either it is not needed or the case is missing. |
+| The MRAM array answers at the full clock instead of half | The half-rate array costs nothing: consecutive words lie in different halves. Not a single cycle count changes. |
+| The CPU is never given its guaranteed slot | The CPU never waits long enough for the accelerator to need it. |
+
+**Cycle counts in the check.** A bug that only slows the design down leaves every byte right. `make check` now also
+compares the accelerator's busy cycles of every layer with `results/check_cycles.txt`. That noticed the planted bug
+"read-ahead never jumps back to the start of a run", which no comparison of bytes can see.
+
+**Is the read-ahead in time?** Cache-22 measures a prefetcher by whether its lines arrive before they are needed,
+and found its own 99.8% right and never in time. Counted the same way on the whole photo (4x4), ours is in time:
+
+| Words read ahead | Cycles in which the accelerator waits for a weight word that has not arrived | Whole photo, cycles |
+| ---: | ---: | ---: |
+| 0 | 279,616 | 2,863,841 |
+| 8 (default) | 1,008 | 2,737,798 |
+| 16 | 1,008 | 2,758,247 |
+
+So the weight side has nothing left to give. 16 words are slower than 8 because the extra reads get in the way of
+real ones, the effect Cache-22 describes for prefetches that compete with misses.
 
 ## Changes to third-party code
 

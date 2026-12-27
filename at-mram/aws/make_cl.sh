@@ -13,7 +13,7 @@ mkdir -p "$CL"/build/{scripts,constraints} "$CL"/software
 rm -rf "$CL"/design; mkdir "$CL"/design
 
 # all sources in one directory, as Amazon's flow expects, with their compile order in files.txt
-LIST=$("$ROOT/scripts/filelist.sh" | grep -v '^-I' | tr ' ' '\n' | grep -v tb_at_mram)
+LIST=$("$ROOT/scripts/filelist.sh" | grep -v '^-I' | tr ' ' '\n' | grep -v -e tb_at_mram -e sim_jitter)
 LIST="$LIST
 $(ls "$ROOT"/aws/design/{host_bridge,host_soc,cl_at_mram}.sv)"
 [ -z "$(xargs -n1 basename <<<"$LIST" | sort | uniq -d)" ] || { echo "two source files have the same name" >&2; exit 1; }

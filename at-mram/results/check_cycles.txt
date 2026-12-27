@@ -1,0 +1,36 @@
+== weights from MRAM, prefetch
+  accelerator cycles      1147
+== weights from MRAM, no prefetch
+  accelerator cycles      1464
+== weights from shared SRAM port
+  accelerator cycles      1449
+== weights from MRAM, prefetch
+  accelerator cycles      526
+== weights from MRAM, no prefetch
+  accelerator cycles      675
+== weights from shared SRAM port
+  accelerator cycles      635
+== weights from MRAM, prefetch
+  accelerator cycles      1442
+== weights from MRAM, no prefetch
+  accelerator cycles      1567
+== weights from shared SRAM port
+  accelerator cycles      1433
+== weights from MRAM, prefetch
+  accelerator cycles      432
+== weights from MRAM, no prefetch
+  accelerator cycles      557
+== weights from shared SRAM port
+  accelerator cycles      561
+== weights from MRAM, prefetch
+  accelerator cycles      5526
+== weights from MRAM, no prefetch
+  accelerator cycles      6143
+== weights from shared SRAM port
+  accelerator cycles      5649
+== weights from MRAM, prefetch
+  accelerator cycles      1108
+== weights from MRAM, no prefetch
+  accelerator cycles      1425
+== weights from shared SRAM port
+  accelerator cycles      1401

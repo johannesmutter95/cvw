@@ -41,6 +41,12 @@ VFLAGS := $(if $(FPGA),-DAT_MRAM_FPGA) --binary --timing --assert -j 0 --top-mod
   $(NOWARN) \
   --MAKEFLAGS OPT_FAST=-O2 -Mdir $(B)/obj $(ROOT)/tb/dpi.cpp
 
+#   JITTER=n    random timing (any target that simulates): the memories refuse grants and delay answers at random,
+#               seeded by n. Results must not change, only cycle counts. See README "Tests of the tests".
+#   SIMARGS=    further arguments for the simulation, e.g. +max_cycles=
+JITTER ?=
+SIMARGS ?=
+SIM := $(if $(JITTER),+jitter=$(JITTER)) $(SIMARGS)
 #   PE=6        6x6 processing elements as in Siracusa instead of 4x4 (any target)
 #   make net    build and run a network   (NET=small|bottleneck, SEED=, SIZE=,
 #               VARIANTS=bit mask of the weight placements to run, see sw/network.c)
@@ -67,36 +73,53 @@ M = $(B)/mobilenet_$(FLOW)_$(basename $(notdir $(IMAGE)))_$(WEIGHTS)_$(DMA_WAYS)
 NET ?= small
 
 
-.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-photo FORCE
+.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-photo FORCE
 #   make check        the short regression that runs on every push (.github/workflows/at-mram.yml): one layer of every
 #                     kind, each with weights from MRAM and from SRAM, every output byte compared. About a minute after the build.
 #   make check-photo  the nightly one: the trained MobileNet-V2 on one photo (scripts/fetch_model.sh fetches model and photo)
+#                     With the default settings the accelerator's cycle counts are also compared with results/check_cycles.txt,
+#                     because a change that only makes the design slower leaves every output byte right. After a change
+#                     that is meant to alter the speed, copy build/pe4/cycles.txt over that file.
+CYCLES_FIXED := $(if $(JITTER)$(AHEAD)$(FPGA)$(filter-out 4,$(PE))$(filter-out 1,$(EARLY)),,yes)
 check:
-	$(MAKE) --no-print-directory run
-	$(MAKE) --no-print-directory run H=7 W=5 KIN=40 KOUT=24 SEED=3
-	$(MAKE) --no-print-directory run KERNEL=3 PAD=1 KIN=32 KOUT=32
-	$(MAKE) --no-print-directory run KERNEL=3dw PAD=1 KIN=32 KOUT=32
-	$(MAKE) --no-print-directory run KERNEL=3 PAD=1 STRIDE=2 KIN=32 KOUT=32
-	$(MAKE) --no-print-directory run SIGNED=1
+	@rm -f $(B)/cycles.txt
+	@set -e; for a in "" "H=7 W=5 KIN=40 KOUT=24 SEED=3" "KERNEL=3 PAD=1 KIN=32 KOUT=32" "KERNEL=3dw PAD=1 KIN=32 KOUT=32" \
+	    "KERNEL=3 PAD=1 STRIDE=2 KIN=32 KOUT=32" "SIGNED=1"; do \
+	  $(MAKE) --no-print-directory run $$a; \
+	  grep -e '^==' -e 'accelerator cycles' $(B)/run.log >> $(B)/cycles.txt; \
+	done
 	@echo "at-mram check: all layers matched"
+ifeq ($(CYCLES_FIXED),yes)
+	@diff results/check_cycles.txt $(B)/cycles.txt \
+	  || (echo "at-mram check: the accelerator's cycle counts changed (< expected, > now)"; false)
+	@echo "at-mram check: cycle counts as recorded"
+endif
+#   make check-tiles  two blocks of MobileNet-V2 with the paper's memory flow, which uses the second-level memory and
+#                     its DMA: weights in the MRAM and copied, one-way and two-way DMA. Under ten seconds each.
+check-tiles:
+	$(MAKE) --no-print-directory tiles STAGE=14x64 WEIGHTS=mram DMA_WAYS=1
+	$(MAKE) --no-print-directory tiles STAGE=14x64 WEIGHTS=dma DMA_WAYS=2
+	$(MAKE) --no-print-directory tiles STAGE=14x96s2 WEIGHTS=mram DMA_WAYS=2
+	$(MAKE) --no-print-directory tiles STAGE=14x96s2 WEIGHTS=dma DMA_WAYS=1
+	@echo "at-mram check-tiles: all tiles matched"
 check-photo:
 	$(MAKE) --no-print-directory mobilenet IMAGE=photos/n01443537_goldfish.JPEG
 
 run: $(B)/obj/Vtb_at_mram $(B)/prog.hex
-	$(B)/obj/Vtb_at_mram +image=$(B)/prog.hex
+	$(B)/obj/Vtb_at_mram +image=$(B)/prog.hex $(SIM) > $(B)/run.log; s=$$?; cat $(B)/run.log; exit $$s
 
 net: $(B)/obj/Vtb_at_mram $(B)/net.hex
-	$(B)/obj/Vtb_at_mram +image=$(B)/net.hex +max_cycles=50000000
+	$(B)/obj/Vtb_at_mram +image=$(B)/net.hex +max_cycles=50000000 $(SIM)
 
 tiles: $(B)/obj/Vtb_at_mram
 	python3 model/gen_tiles.py --stage $(STAGE) --weights $(WEIGHTS) --dma-ways $(DMA_WAYS) --pe $(PE) --seed $(SEED) --dir $(T)
 	$(MAKE) --no-print-directory $(T)/tiles.hex
-	$(B)/obj/Vtb_at_mram +image=$(T)/tiles.hex +mram=$(T)/mram.hex +l2=$(T)/l2.hex +l2_expect=$(T)/l2_expect.hex
+	$(B)/obj/Vtb_at_mram +image=$(T)/tiles.hex +mram=$(T)/mram.hex +l2=$(T)/l2.hex +l2_expect=$(T)/l2_expect.hex $(SIM)
 
 mobilenet: $(B)/obj/Vtb_at_mram
 	python3 $(MN_GEN) --model $(MODEL) --image $(IMAGE) --weights $(WEIGHTS) --dma-ways $(DMA_WAYS) --pe $(PE) --dir $(M)
 	$(MAKE) --no-print-directory $(M)/$(MN_PROG).hex
-	$(B)/obj/Vtb_at_mram +image=$(M)/$(MN_PROG).hex +mram=$(M)/mram.hex +l2=$(M)/l2.hex +l2_expect=$(M)/l2_expect.hex +max_cycles=50000000
+	$(B)/obj/Vtb_at_mram +image=$(M)/$(MN_PROG).hex +mram=$(M)/mram.hex +l2=$(M)/l2.hex +l2_expect=$(M)/l2_expect.hex $(SIM) +max_cycles=50000000
 
 #   make f2-image  the three files for aws/host/run_f2 (IMAGE=, MODEL=, WEIGHTS=, DMA_WAYS= as for mobilenet)
 #   make f2-sim    simulates the Amazon version: run_f2 loads the files, runs the network and checks the result, all over

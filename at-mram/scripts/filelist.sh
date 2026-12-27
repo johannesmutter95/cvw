@@ -21,4 +21,4 @@ N=$EXT/neureka/rtl
 echo $N/neureka_package.sv
 ls $N/accumulator/*.sv $N/input_buffer/*.sv $N/array/*.sv $N/ctrl/*.sv | grep -v _newer
 echo $N/neureka_engine.sv $N/neureka_streamer.sv $N/neureka_top.sv $N/neureka_top_wrap.sv
-echo $ROOT/rtl/mram_model.sv $ROOT/rtl/tcdm.sv $ROOT/rtl/weight_port_adapter.sv $ROOT/rtl/mram_dma.sv $ROOT/rtl/l2_dma.sv $ROOT/rtl/at_mram_subsystem.sv $ROOT/tb/tb_at_mram.sv
+echo $ROOT/tb/sim_jitter.sv $ROOT/rtl/mram_model.sv $ROOT/rtl/tcdm.sv $ROOT/rtl/weight_port_adapter.sv $ROOT/rtl/mram_dma.sv $ROOT/rtl/l2_dma.sv $ROOT/rtl/at_mram_subsystem.sv $ROOT/tb/tb_at_mram.sv
