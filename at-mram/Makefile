@@ -73,7 +73,7 @@ M = $(B)/mobilenet_$(FLOW)_$(basename $(notdir $(IMAGE)))_$(WEIGHTS)_$(DMA_WAYS)
 NET ?= small
 
 
-.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-photo FORCE
+.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-tcdm check-photo FORCE
 #   make check        the short regression that runs on every push (.github/workflows/at-mram.yml): one layer of every
 #                     kind, each with weights from MRAM and from SRAM, every output byte compared. About a minute after the build.
 #   make check-photo  the nightly one: the trained MobileNet-V2 on one photo (scripts/fetch_model.sh fetches model and photo)
@@ -100,6 +100,14 @@ check-tiles:
 	$(MAKE) --no-print-directory tiles STAGE=14x96s2 WEIGHTS=mram DMA_WAYS=2
 	$(MAKE) --no-print-directory tiles STAGE=14x96s2 WEIGHTS=dma DMA_WAYS=1
 	@echo "at-mram check-tiles: all tiles matched"
+#   make check-tcdm   the activation memory alone (tb/tb_tcdm.sv): the slots promised to the CPU and the DMA, and random
+#                     accesses on all ports against a plain byte array. A few seconds.
+check-tcdm: $(B)/tcdm/Vtb_tcdm
+	$(B)/tcdm/Vtb_tcdm
+$(B)/tcdm/Vtb_tcdm: rtl/tcdm.sv tb/tb_tcdm.sv tb/sim_jitter.sv
+	mkdir -p $(B)/tcdm
+	$(VERILATOR) --binary --timing --assert -j 0 --top-module tb_tcdm $(NOWARN) -Mdir $(B)/tcdm $(addprefix $(ROOT)/,$^) \
+	  > $(B)/tcdm/verilator.log 2>&1 || (grep -A6 -m20 Error $(B)/tcdm/verilator.log; false)
 check-photo:
 	$(MAKE) --no-print-directory mobilenet IMAGE=photos/n01443537_goldfish.JPEG
 

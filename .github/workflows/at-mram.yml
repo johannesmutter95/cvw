@@ -78,6 +78,7 @@ jobs:
         export PATH="$HOME/verilator/bin:$PATH"
         make check                    # every output byte, and the accelerator's cycle counts
         make check-tiles              # the second-level memory and its DMA
+        make check-tcdm               # the activation memory alone: promised slots, random accesses
         make check JITTER=1           # the same with random memory timing
         make check-tiles JITTER=1
 

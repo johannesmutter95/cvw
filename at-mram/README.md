@@ -40,6 +40,7 @@ Wally's own tool chain and `setup.sh` are not needed.
     make deps                      # pinned PULP sources + the patches, into deps/
     make check                     # one layer of every kind, about a minute after the first build
     make check-tiles               # four tiled blocks through the second-level memory and its DMA
+    make check-tcdm                # the activation memory alone, see "Tests of the tests"
     make check JITTER=1            # the same checks with random memory timing, see "Tests of the tests"
     make run                       # 8x8 pixels, 64 -> 64 channels
     make run H=7 W=5 KIN=40 KOUT=24 SEED=3
@@ -634,12 +635,26 @@ and each pointed at something the layer test (`sw/main.c`) never did. It now doe
 | One more layer with the weights in the vendor's order (`LAYOUT=vendor`) | the MRAM array answers at the full clock instead of half: 1,212 instead of 1,700 cycles. In our own weight order consecutive words lie in different halves and the half rate costs nothing. |
 | The CPU reads the input from the activation memory during a job and compares it | none, see below |
 
-With these, `make check` alone notices 22 of the 27, the tiles 3 more. Two stay open:
+With these, `make check` alone notices 22 of the 27 and the tiles 3 more. The last two cannot show in any program
+on Wally, and were settled in other ways:
 
-| Bug | What it shows |
-| --- | --- |
-| The CPU is never given its guaranteed slot | Measured in the new CPU test: the longest read takes 28 cycles instead of 24. The accelerator leaves gaps often enough by itself, so the guarantee is hardly ever needed and the difference is too small for a check that would not also fail on a new compiler. |
-| An early load starts although its buffer is still in use | The guard never decides anything: not in the check, the tiles, the photo, or eleven further layer shapes tried by hand (4x4). Either it is not needed or the case is still missing. |
+**The CPU is never given its guaranteed slot.** In a program the accelerator leaves gaps by itself, so the promise
+is hardly ever needed: the longest CPU read in the layer test takes 28 cycles instead of 24. The activation memory
+therefore has a test bench of its own, `make check-tcdm` (`tb/tb_tcdm.sv`, a few seconds). There the accelerator asks
+for the same banks in every cycle, and the CPU and each DMA port must be served after exactly eight refused cycles,
+with the accelerator losing only that one cycle. Then 20,000 cycles of random reads and writes on all four ports are
+compared with a plain byte array. It notices this bug, and each of the other three planted in the activation memory.
+
+**An early load starts although its buffer is still in use.** The guard against that was counted instead: in how
+many cycles could an early load start, and in how many did the guard hold it back? In 59 runs (layers, tiles and the
+whole photo; 4x4 and 6x6; normal and random timing) the answer to the second is zero. By the time the accelerator
+scales its results, the buffer to load next has always been read out. The guard stays in as a safety net, and the
+planted bug stays in the list marked as a guard, so that it shows the day a test does reach it.
+
+| | Bugs noticed, of 27 |
+| --- | ---: |
+| `make check`, `check-tiles` and `check-tcdm` now, all in the automatic check | 26 |
+| not reachable in any run (the guard above) | 1 |
 
 **Cycle counts in the check.** A bug that only slows the design down leaves every byte right. `make check` now also
 compares the accelerator's busy cycles of every layer with `results/check_cycles.txt`. Two cycles of play are allowed
