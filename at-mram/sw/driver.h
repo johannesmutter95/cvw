@@ -20,7 +20,10 @@
 #define BUSY_CYCLES  R64(CTRL + 0x10)
 #define WEIGHT_READS R64(CTRL + 0x18)
 #define TCDM_ACC     R64(CTRL + 0x20)
-#define ERRORS       R64(CTRL + 0x28)
+#define ERRORS       R64(CTRL + 0x28)   // mistakes of the software, counted
+#define ERR_INFO     R64(CTRL + 0x78)   // the first of them: kind (bits 35:32) and address; bit 63: errors raise the interrupt
+#define ERR_KIND(i)  ((uint32_t)((i) >> 32) & 15)
+#define ERR_IRQ      (1UL << 63)
 #define READ_AHEAD   R64(CTRL + 0x68)   // MRAM words the weight port reads ahead (0 to 16, 8 after reset)
 #define WEIGHT_DROPS R64(CTRL + 0x70)   // part of WEIGHT_READS: read ahead and not used
 #define DMA_SRC      R64(CTRL + 0x30)
@@ -47,7 +50,7 @@ typedef struct {
   uint32_t in_step, in_line, out_step, out_line;   // bytes from pixel to pixel and from row to row; 0 = packed
 } layer_t;
 
-static volatile int done;
+static volatile int done, error_irqs;
 
 static void putch(char c) { R64(CONSOLE) = c; }
 static void puts_(const char *s) { while (*s) putch(*s++); }
@@ -59,11 +62,13 @@ void trap_handler(uint64_t cause, uint64_t epc) {
   if (cause == ((1UL << 63) | 11)) {
     uint32_t id = PLIC_CLAIM_M;
     if (id == IRQ_GPIO) {
-      IRQ_STATUS = 1;                     // drop the line first ...
+      uint64_t what = IRQ_STATUS;         // bit 0: job done, bit 1: an error was counted (only if ERR_IRQ is set)
+      IRQ_STATUS = what;                  // drop the line first ...
       (void)IRQ_STATUS;
       for (volatile int i = 0; i < 4; i++);  // ... let it pass the GPIO synchroniser ...
       GPIO_HIGH_IP = 1;                   // ... then clear the sticky pending bit
-      done = 1;
+      if (what & 2) error_irqs++;
+      if (what & 1) done = 1;
     }
     PLIC_CLAIM_M = id;
     return;
