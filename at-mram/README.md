@@ -391,7 +391,7 @@ go first, so the load only uses cycles that were idle. `make EARLY=0` switches i
   signed weights the computation gets shorter and the two changes together save more than either alone (4.4% + 0.3%
   alone, 11.5% together).
 - **Cost.** One more address generator with its output register in the streamer, and a 2:1 multiplexer on the
-  288-bit memory port. Not synthesised yet.
+  288-bit memory port. On an FPGA that is about 2,000 LUTs and 590 flip-flops (Yosys, see "Getting it onto an FPGA").
 - **Amazon version.** `make f2-image` and `make f2-sim` build their program with the option as well (4x4, two-way DMA,
   simulated through Amazon's register interface): 2,739,029 cycles per photo with it, 2,746,724 without, and
   2,431,930 with `SIGNED=1` on top. All three match the reference.
@@ -490,14 +490,15 @@ and 6x6)
 |---|---|---|---|---|
 | Wally with program RAM and peripherals | 64,000 | 28 | 34 | 0 |
 | Memories and DMA (4 MiB MRAM, 2 MiB L2, 256 KiB L1) | 27,000 | 8 | 576 | 114 |
-| N-EUREKA 4x4 | 431,000 | 137 | 0 | 0 |
-| N-EUREKA 6x6 | 948,000 | 297 | 0 | 0 |
-| **Total 4x4** | **522,000** | 173 | 610 | 114 |
-| **Total 6x6** | **1,039,000** | 333 | 610 | 114 |
+| N-EUREKA 4x4 | 433,000 | 137 | 0 | 0 |
+| N-EUREKA 6x6 | 950,000 | 297 | 0 | 0 |
+| **Total 4x4** | **524,000** | 173 | 610 | 114 |
+| **Total 6x6** | **1,041,000** | 333 | 610 | 114 |
 
 The MRAM model sits in UltraRAM. An FPGA without UltraRAM needs about 1,000 more block RAMs instead.
-N-EUREKA was measured in pieces: one processing element (6,978 LUTs), one accumulator (15,769) and the rest (66,871 at
-4x4, 129,493 at 6x6). Optimisation across these borders is missing, and Yosys usually needs more LUTs than Vivado. Expect
+N-EUREKA was measured in pieces: one processing element (6,978 LUTs), one accumulator (15,769) and the rest (68,762 at
+4x4, 131,446 at 6x6). The rest includes the logic for loading the next inputs early, which was measured by synthesising
+it with and without that patch: 1,962 LUTs and 587 flip-flops at 4x4, 1,908 and 587 at 6x6, about 0.4% of the 4x4 design. Optimisation across these borders is missing, and Yosys usually needs more LUTs than Vivado. Expect
 the real numbers to be lower; how much is not known.
 
 **Which FPGA**
@@ -506,7 +507,7 @@ the real numbers to be lower; how much is not known.
 |---|---|---|---|---|
 | XC7K325T (Genesys 2) | 203,800 | 445 | no | no |
 | ZU19EG, the largest Zynq UltraScale+ | 522,720 | 984 + 128 UltraRAMs | no, 98% of the LUTs | no |
-| VU9P (VCU118) | 1,182,000 | 2,160 + 960 UltraRAMs | yes, 44% of the LUTs, 28% of the block RAM | no, 87% of the LUTs is too full to route reliably |
+| VU9P (VCU118) | 1,182,000 | 2,160 + 960 UltraRAMs | yes, 44% of the LUTs, 28% of the block RAM | no, 88% of the LUTs is too full to route reliably |
 | VU47P (Amazon EC2 F2, rented by the hour) | about 1,300,000 | about 2,000 | yes | doubtful, Amazon's own logic takes part of it |
 
 - **Speed:** whether the accelerator reaches a given clock is not known before a Vivado run. It was designed for a chip and

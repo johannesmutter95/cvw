@@ -4,10 +4,11 @@
 #   scripts/fpga_size.sh pe | accumulator | rest [4|6]
 # The accelerator is too large to synthesise in one piece on a small computer. Its size is n x n times "pe" plus n x n
 # times "accumulator" plus "rest", with n = 4 or 6. "rest" needs about 6 GB of memory.
-# Needs Yosys 0.72 or newer with the slang front end; YOSYS=yowasp-yosys works after `pip install yowasp-yosys`.
+# Needs Yosys 0.72 or newer with the slang front end (conda-forge's yosys package has it); YOSYS= names the program,
+# OUT= the directory for scripts and logs (default build/fpga).
 set -euo pipefail
 export ROOT=$(cd "$(dirname "$0")/.." && pwd); export EXT=${EXT:-$ROOT/deps}; export WALLY=${WALLY:-$(cd "$ROOT/.." && pwd)}
-PART=${1:?wally, memories, pe, accumulator or rest}; PE=${2:-4}; OUT=$ROOT/build/fpga; mkdir -p "$OUT"
+PART=${1:?wally, memories, pe, accumulator or rest}; PE=${2:-4}; OUT=${OUT:-$ROOT/build/fpga}; mkdir -p "$OUT"
 ENGINE=neureka_top_wrap.i_neureka_top.i_engine
 ACC="--keep-hierarchy --top neureka_top_wrap -G PE_H=$PE -G PE_W=$PE"
 # Yosys does not know the parameters of a black box
@@ -42,6 +43,8 @@ $SYNTH -run map_memory:check
 stat
 EOF
 ${YOSYS:-yosys} -Q "$RUN" > "$LOG" 2>&1 || { grep -m5 ERROR "$LOG"; exit 1; }
-STAT=$(awk '/Printing statistics/ {n=""} {n = n $0 "\n"} END {printf "%s", n}' "$LOG" | grep -E '^ +[0-9]+ +[A-Z$]' | awk '!seen[$2]++')
+# the last statistics block of the log (the log of the accelerator at 6x6 has more than 20 MB)
+LAST=$(grep -n 'Printing statistics' "$LOG" | tail -n 1 | cut -d: -f1)
+STAT=$(tail -n +"$LAST" "$LOG" | grep -E '^ +[0-9]+ +[A-Z$]' | awk '!seen[$2]++')
 if grep -qE ' (LDCE|LDPE|\$_DLATCH)' <<<"$STAT"; then echo "latches found, see $LOG"; exit 1; fi
 awk '{print} $2 ~ /^LUT[1-6]$/ {n += $1} $2 ~ /^RAM(32M16|64M8)$/ {n += 8 * $1} END {print "LUTs in total, memories included: " n}' <<<"$STAT"
