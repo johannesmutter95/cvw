@@ -59,7 +59,18 @@ module mram_model #(
   // ---- outstanding-read credits guarantee FIFO space ----
   logic [CW-1:0] credits_q;
   logic          pop;
-  assign rd_gnt_o = rd_req_i & (credits_q != 0) & ~half_busy_q[half];
+  // Random-timing test (simulation only, tb/sim_jitter.sv): a quarter of the grants are refused, and a word may
+  // become visible up to three cycles late. Off without +jitter=<seed>.
+  logic       jit_gnt, jit_on;
+  logic [7:0] jit;
+`ifdef VERILATOR
+  sim_jitter #(.SALT(1)) i_jitter (.clk_i, .on_o(jit_on), .rnd_o(jit));
+`else
+  assign jit_on = 1'b0;
+  assign jit    = '0;
+`endif
+  assign jit_gnt  = jit_on & (jit[1:0] == 2'b00);
+  assign rd_gnt_o = rd_req_i & (credits_q != 0) & ~half_busy_q[half] & ~jit_gnt;
   assign accept   = rd_gnt_o;
 
   always_ff @(posedge clk_i or negedge rst_ni)
@@ -87,7 +98,8 @@ module mram_model #(
   logic [CW-1:0] cnt_q;
   logic          push;
   assign push       = pipe_v_q[READ_LATENCY-2];
-  assign rd_valid_o = cnt_q != 0;
+  logic [1:0]    gap_q;                              // random-timing test: cycles until the next word shows
+  assign rd_valid_o = (cnt_q != 0) & (gap_q == 0);
   assign rd_data_o  = fifo[rp_q];
   assign pop        = rd_valid_o & rd_ready_i;
   always_ff @(posedge clk_i or negedge rst_ni)
@@ -98,6 +110,10 @@ module mram_model #(
       if (pop)  rp_q <= rp_q + 1'b1;
       cnt_q <= cnt_q + CW'(push) - CW'(pop);
     end
+  always_ff @(posedge clk_i or negedge rst_ni)
+    if (~rst_ni)         gap_q <= '0;
+    else if (pop)        gap_q <= (jit_on & jit[4]) ? jit[3:2] : 2'd0;
+    else if (gap_q != 0) gap_q <= gap_q - 1'b1;
   logic [255:0] rword_q;                             // registered output of the memory
   always_ff @(posedge clk_i) rword_q <= array[pipe_a_q[READ_LATENCY-3]];
   always_ff @(posedge clk_i) if (push) fifo[wp_q] <= rword_q;

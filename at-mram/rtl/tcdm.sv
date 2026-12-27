@@ -69,7 +69,19 @@ module tcdm #(
   end
   assign conflict  = acc_req_i & cpu_req_i & (|(acc_banks & cpu_banks));
   assign cpu_force = wait_q == 8'(CPU_MAX_WAIT);
-  assign acc_gnt_o = acc_req_i & ~(conflict &  cpu_force) & ~(|(dma_conflict & dma_force));
+  // Random-timing test (simulation only, tb/sim_jitter.sv): a quarter of the accelerator's and of each DMA port's
+  // grants are refused. Off without +jitter=<seed>.
+  logic       jit_on;
+  logic [7:0] jit;
+  logic [2:0] jit_ref;
+`ifdef VERILATOR
+  sim_jitter #(.SALT(2)) i_jitter (.clk_i, .on_o(jit_on), .rnd_o(jit));
+`else
+  assign jit_on = 1'b0;
+  assign jit    = '0;
+`endif
+  assign jit_ref   = {3{jit_on}} & {jit[5:4] == 2'b00, jit[3:2] == 2'b00, jit[1:0] == 2'b00};
+  assign acc_gnt_o = acc_req_i & ~(conflict &  cpu_force) & ~(|(dma_conflict & dma_force)) & ~jit_ref[0];
   for (genvar d = 0; d < 2; d++) begin : dma_arb
     assign dma_conflict[d] = acc_req_i & dma_req_i[d] & (|(acc_banks & dma_banks[d]));
     assign dma_force[d]    = dma_wait_q[d] == 8'(DMA_MAX_WAIT);
@@ -78,9 +90,10 @@ module tcdm #(
       else if (~dma_req_i[d] | dma_gnt_o[d]) dma_wait_q[d] <= '0;
       else if (~dma_force[d])                dma_wait_q[d] <= dma_wait_q[d] + 1'b1;
   end
-  assign dma_gnt_o[0] = dma_req_i[0] & ~(dma_conflict[0] & acc_gnt_o) & ~(cpu_gnt_o & (|(cpu_banks & dma_banks[0])));
+  assign dma_gnt_o[0] = dma_req_i[0] & ~(dma_conflict[0] & acc_gnt_o) & ~(cpu_gnt_o & (|(cpu_banks & dma_banks[0])))
+                      & ~jit_ref[1];
   assign dma_gnt_o[1] = dma_req_i[1] & ~(dma_conflict[1] & acc_gnt_o) & ~(cpu_gnt_o & (|(cpu_banks & dma_banks[1])))
-                      & ~(dma_gnt_o[0] & (dma_banks[0] == dma_banks[1]));
+                      & ~(dma_gnt_o[0] & (dma_banks[0] == dma_banks[1])) & ~jit_ref[2];
   assign cpu_gnt_o = cpu_req_i & ~(conflict & ~cpu_force);
   always_ff @(posedge clk_i or negedge rst_ni)
     if (~rst_ni)                    wait_q <= '0;

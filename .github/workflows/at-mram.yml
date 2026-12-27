@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0 WITH SHL-2.1
 #
 # Simulates Wally with the at-MRAM subsystem (at-mram/) in Verilator.
-# On every push and pull request that touches the design: one layer of every kind, outputs compared byte by byte.
+# On every push and pull request that touches the design: one layer of every kind and four tiled blocks, outputs compared
+# byte by byte, with the normal and with random memory timing.
 # Nightly and on request: the trained MobileNet-V2 on one photo.
 ##################################
 
@@ -73,7 +74,13 @@ jobs:
     - name: Layers
       if: github.event_name != 'schedule'
       working-directory: at-mram
-      run: PATH="$HOME/verilator/bin:$PATH" make check
+      run: |
+        export PATH="$HOME/verilator/bin:$PATH"
+        make check                    # every output byte, and the accelerator's cycle counts
+        make check-tiles              # the second-level memory and its DMA
+        make check-tcdm               # the activation memory alone: promised slots, random accesses
+        make check JITTER=1           # the same with random memory timing
+        make check-tiles JITTER=1
 
     - name: Whole photo
       if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

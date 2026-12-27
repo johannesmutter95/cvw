@@ -84,7 +84,7 @@ derivgen.pl                             # regenerates config/deriv/ from config/
 - `bin/` — Scripts (`wsim`, `regression-wally`, `lint-wally`, `derivgen.pl`, etc.)
 - `fpga/` — FPGA-specific files
 - `linux/` — Linux boot support
-- `at-mram/` — Wally with an N-EUREKA accelerator that reads its weights from an MRAM model (after ETH Zürich's Siracusa). Self-contained: own `Makefile`, `README.md`, Wally configuration and test bench; needs only Verilator and `riscv64-unknown-elf-gcc`, not `setup.sh`. `make deps` downloads and patches the PULP sources, `make check` is the short regression (CI: `.github/workflows/at-mram.yml`).
+- `at-mram/` — Wally with an N-EUREKA accelerator that reads its weights from an MRAM model (after ETH Zürich's Siracusa). Self-contained: own `Makefile`, `README.md`, Wally configuration and test bench; needs only Verilator and `riscv64-unknown-elf-gcc`, not `setup.sh`. `make deps` downloads and patches the PULP sources, `make check`, `make check-tiles` and `make check-tcdm` are the short regression, `JITTER=<seed>` repeats them with random memory timing (CI: `.github/workflows/at-mram.yml`); `scripts/mutation.py` plants bugs to test the tests.
 
 ### RTL Hierarchy
 
