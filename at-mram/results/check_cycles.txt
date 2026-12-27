@@ -34,3 +34,9 @@
   accelerator cycles      1425
 == weights from shared SRAM port
   accelerator cycles      1401
+== weights from MRAM, prefetch
+  accelerator cycles      1700
+== weights from MRAM, no prefetch
+  accelerator cycles      2017
+== weights from shared SRAM port
+  accelerator cycles      1449

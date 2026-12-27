@@ -621,19 +621,30 @@ hole in the tests.
 | with `make check-tiles` (four tiled blocks, 16 seconds; they existed but ran in no automatic check) | 17 |
 | with the cycle counts compared and a one-byte write to the MRAM | 19 |
 | with the nightly whole photo | 20 |
+| with the layer test extended as described below | 25 |
 
-Random timing noticed none that the normal timing had missed. The seven that nothing notices:
+Random timing noticed none that the normal timing had missed. The first run left seven bugs that nothing noticed,
+and each pointed at something the layer test (`sw/main.c`) never did. It now does:
+
+| What the layer test does now | Planted bugs it notices |
+| --- | --- |
+| Both DMAs copy weights out of the MRAM while the accelerator reads its weights from it, each of them first once; the copies are compared | the MRAM read port changes owner while answers are outstanding; read-ahead does not make way for the DMA; the accelerator sees an answer that was the DMA's |
+| The queued DMA writes with a gap after every word, and the words in the gaps must stay as they were | the DMA ignores the gap (before: only the nightly photo) |
+| For 3x3 layers the weights are written a second time, starting in the MRAM word the last job read last, and the layer runs from there | the kept MRAM word survives the end of a job |
+| One more layer with the weights in the vendor's order (`LAYOUT=vendor`) | the MRAM array answers at the full clock instead of half: 1,212 instead of 1,700 cycles. In our own weight order consecutive words lie in different halves and the half rate costs nothing. |
+| The CPU reads the input from the activation memory during a job and compares it | none, see below |
+
+With these, `make check` alone notices 22 of the 27, the tiles 3 more. Two stay open:
 
 | Bug | What it shows |
 | --- | --- |
-| The MRAM read port changes owner while answers are outstanding; read-ahead does not make way for the DMA; the accelerator sees an answer that was the DMA's | No program lets the accelerator and a DMA use the MRAM at the same time, so the logic that keeps them apart has never run. |
-| The kept MRAM word survives the end of a job | Harmless unless the weights are rewritten between two 3x3 jobs; no test does that. |
-| An early load starts although its buffer is still in use | The guard never decides anything in a layer, a tile or the photo. Either it is not needed or the case is missing. |
-| The MRAM array answers at the full clock instead of half | The half-rate array costs nothing: consecutive words lie in different halves. Not a single cycle count changes. |
-| The CPU is never given its guaranteed slot | The CPU never waits long enough for the accelerator to need it. |
+| The CPU is never given its guaranteed slot | Measured in the new CPU test: the longest read takes 28 cycles instead of 24. The accelerator leaves gaps often enough by itself, so the guarantee is hardly ever needed and the difference is too small for a check that would not also fail on a new compiler. |
+| An early load starts although its buffer is still in use | The guard never decides anything: not in the check, the tiles, the photo, or eleven further layer shapes tried by hand (4x4). Either it is not needed or the case is still missing. |
 
 **Cycle counts in the check.** A bug that only slows the design down leaves every byte right. `make check` now also
-compares the accelerator's busy cycles of every layer with `results/check_cycles.txt`. That noticed the planted bug
+compares the accelerator's busy cycles of every layer with `results/check_cycles.txt`. Two cycles of play are allowed
+(`scripts/check_cycles.py`): the MRAM array runs at half the clock, so a job it limits takes a cycle more or less
+depending on the clock phase in which the program started it. That noticed the planted bug
 "read-ahead never jumps back to the start of a run", which no comparison of bytes can see.
 
 **Is the read-ahead in time?** Cache-22 measures a prefetcher by whether its lines arrive before they are needed,

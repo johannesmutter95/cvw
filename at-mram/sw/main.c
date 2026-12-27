@@ -43,6 +43,93 @@ static int experiment(const char *name, uint32_t weights, uint32_t flags, uint32
   return e + (int)err;
 }
 
+// The three experiments below put the accelerator into situations that the plain runs never create. Their cycle
+// counts depend on what the CPU does meanwhile, so they are printed under another name than "accelerator cycles".
+static int finish(const char *name, uint32_t expect_reads) {
+  uint64_t busy = BUSY_CYCLES, reads = WEIGHT_READS, err = ERRORS, drops = WEIGHT_DROPS;
+  int e = check();
+  puts_("== "); puts_(name); putch('\n');
+  kv("  wrong output bytes      ", e);
+  kv("  busy cycles             ", busy);
+  if (err) kv("  MRAM errors             ", err);
+  if (reads - drops != expect_reads) { kv("  unexpected number of MRAM reads, wanted ", expect_reads); e++; }
+  return e + (int)err;
+}
+static void clear_output(void) {
+  for (uint32_t i = 0; i < sizeof(l_golden); i += 8) R64(TCDM + A_OUT + i) = 0xA5A5A5A5A5A5A5A5UL;
+}
+#define JUNK 0x0123456789ABCDEFUL
+#define W_BYTES (sizeof(l_weight) < 1024 ? (sizeof(l_weight) + 31) & ~31UL : 1024)   // short enough to finish during a job
+
+// The accelerator reads its weights from the MRAM while both DMAs copy the same weights out of it, in turns.
+// The MRAM port has one owner at a time; the copies must arrive whole and the accelerator must not notice them.
+static int experiment_dma(uint32_t first, uint32_t expect_reads) {
+  static const transfer_t t = {M_WEIGHT, A_WTCDM, W_BYTES, 0, 1, 0, 8};   // gap 8: lands in every second word
+  uint32_t copies = first, during = 0;
+  int e = 0;
+  clear_output();
+  for (uint32_t i = 0; i < 2 * W_BYTES; i += 8) R64(TCDM + A_WTCDM + i) = JUNK;
+  start_layer(&layer, M_WEIGHT, FROM_MRAM | PREFETCH | (L_SIGNED ? SIGNED_W : 0));
+  do {
+    uint32_t queued = copies & 1, step = queued ? 16 : 8;
+    if (queued) l2dma_wait(0, l2dma_start(&t));
+    else { dma_start(A_WTCDM, M_WEIGHT, W_BYTES); dma_wait(); }
+    if (!done) during++;
+    for (uint32_t i = 0; i < W_BYTES / 8; i++) {
+      e += R64(TCDM + A_WTCDM + step*i) != ((const uint64_t *)l_weight)[i];
+      if (queued) e += R64(TCDM + A_WTCDM + 16*i + 8) != JUNK;   // the words in the gaps stay as they were
+      R64(TCDM + A_WTCDM + step*i) = JUNK;
+    }
+    copies++;
+  } while (!done || copies < first + 2);
+  wait_layer();
+  e += finish(first ? "weights from MRAM while the DMAs copy from it, queued DMA first"
+                    : "weights from MRAM while the DMAs copy from it, fast DMA first", expect_reads);
+  kv("  copies checked          ", copies - first);
+  kv("  of which finished during the job ", during);
+  kv("  wrong bytes in the copies ", e);
+  if (!during) { puts_("  no copy finished while the accelerator was busy\n"); e++; }
+  return e;
+}
+
+// The CPU reads the input from the activation SRAM while the accelerator works on it. The accelerator has priority,
+// but the CPU is promised a slot after eight refused cycles.
+static int experiment_cpu(uint32_t expect_reads) {
+  uint64_t worst = 0;
+  uint32_t n = 0;
+  int e = 0;
+  clear_output();
+  start_layer(&layer, M_WEIGHT, FROM_MRAM | PREFETCH | (L_SIGNED ? SIGNED_W : 0));
+  while (!done) {
+    uint32_t i = n++ % (sizeof(l_input) / 8);
+    __asm__ volatile("csrc mstatus, 8");           // keep the interrupt at the end of the job out of the measurement
+    uint64_t t0 = cycle(), v = R64(TCDM + A_IN + 8*i), t = cycle() - t0;
+    __asm__ volatile("csrs mstatus, 8");
+    e += v != ((const uint64_t *)l_input)[i];
+    if (t > worst) worst = t;
+  }
+  wait_layer();
+  e += finish("weights from MRAM while the CPU reads the SRAM", expect_reads);
+  kv("  CPU reads               ", n);
+  kv("  wrong values read       ", e);
+  kv("  longest read, cycles    ", worst);
+  return e;
+}
+
+#if L_FS == 3
+// 3x3 weight words straddle two MRAM words, and the weight port keeps the last MRAM word it read. Here a second copy
+// of the weights is written to start in exactly that word, so a word kept over the end of a job would be stale.
+static int experiment_moved(uint32_t used, uint32_t expect_reads) {
+  uint32_t at = (M_WEIGHT + used - 1) & ~31u;
+  MRAM_LOCK = 0;
+  copy_to_window(MRAM + at, l_weight, sizeof(l_weight));
+  MRAM_LOCK = 1;
+  clear_output();
+  run_layer(&layer, at, FROM_MRAM | PREFETCH | (L_SIGNED ? SIGNED_W : 0));
+  return finish("weights rewritten where the last job stopped reading", expect_reads);
+}
+#endif
+
 #ifdef CPU_REFERENCE
 static uint8_t cpu_out[sizeof(l_golden)];
 static int cpu_reference(void) {
@@ -111,6 +198,12 @@ int main(void) {
   fail += experiment("weights from MRAM, prefetch", M_WEIGHT, FROM_MRAM | PREFETCH, reads);
   fail += experiment("weights from MRAM, no prefetch", M_WEIGHT, FROM_MRAM, reads);
   fail += experiment("weights from shared SRAM port", A_WTCDM, FROM_TCDM, 0);
+  fail += experiment_dma(0, reads);
+  fail += experiment_dma(1, reads);
+  fail += experiment_cpu(reads);
+#if L_FS == 3
+  fail += experiment_moved(used, reads);
+#endif
 #ifdef CPU_REFERENCE
   fail += cpu_reference();
 #endif

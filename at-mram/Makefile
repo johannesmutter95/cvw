@@ -84,15 +84,13 @@ CYCLES_FIXED := $(if $(JITTER)$(AHEAD)$(FPGA)$(filter-out 4,$(PE))$(filter-out 1
 check:
 	@rm -f $(B)/cycles.txt
 	@set -e; for a in "" "H=7 W=5 KIN=40 KOUT=24 SEED=3" "KERNEL=3 PAD=1 KIN=32 KOUT=32" "KERNEL=3dw PAD=1 KIN=32 KOUT=32" \
-	    "KERNEL=3 PAD=1 STRIDE=2 KIN=32 KOUT=32" "SIGNED=1"; do \
+	    "KERNEL=3 PAD=1 STRIDE=2 KIN=32 KOUT=32" "SIGNED=1" "LAYOUT=vendor"; do \
 	  $(MAKE) --no-print-directory run $$a; \
-	  grep -e '^==' -e 'accelerator cycles' $(B)/run.log >> $(B)/cycles.txt; \
+	  awk '/^==/ {h = $$0} /accelerator cycles/ {print h; print}' $(B)/run.log >> $(B)/cycles.txt; \
 	done
 	@echo "at-mram check: all layers matched"
 ifeq ($(CYCLES_FIXED),yes)
-	@diff results/check_cycles.txt $(B)/cycles.txt \
-	  || (echo "at-mram check: the accelerator's cycle counts changed (< expected, > now)"; false)
-	@echo "at-mram check: cycle counts as recorded"
+	@scripts/check_cycles.py results/check_cycles.txt $(B)/cycles.txt
 endif
 #   make check-tiles  two blocks of MobileNet-V2 with the paper's memory flow, which uses the second-level memory and
 #                     its DMA: weights in the MRAM and copied, one-way and two-way DMA. Under ten seconds each.
