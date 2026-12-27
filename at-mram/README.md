@@ -42,6 +42,7 @@ Wally's own tool chain and `setup.sh` are not needed.
     make check-tiles               # four tiled blocks through the second-level memory and its DMA
     make check-tcdm                # the activation memory alone, see "Tests of the tests"
     make check-regs                # the registers: values after reset, read back, writes while a copy runs
+    make check-reset               # a reset in the middle of a job, six times; the program must pass afterwards
     make check JITTER=1            # the same checks with random memory timing, see "Tests of the tests"
     make run                       # 8x8 pixels, 64 -> 64 channels
     make run H=7 W=5 KIN=40 KOUT=24 SEED=3
@@ -780,8 +781,36 @@ weights and no layer, and runs before anything else has written a register:
 It found no fault. Seven bugs planted in these registers and in the error counting of the section above
 (`scripts/mutation.py --only C1,C2,C3,C4,C5,C6,C7`) are all noticed: four by this test (`READ_AHEAD` not limited, a
 copy restarted by a write, the first error kept over a clear, `MRAM_LOCK` taking the wrong bit) and three by the
-wrong-address experiment at the end of `make check`. `scripts/mutation.py` now plants 34 bugs; the tables in "Tests
+wrong-address experiment at the end of `make check`. `scripts/mutation.py` now plants 36 bugs; the tables in "Tests
 of the tests" are from the run of the first 27.
+
+## Giving a job up: soft clear and reset
+
+Two things no test did before: stop a job in the middle. (After the mid-run clear and reset tests of core-v-verif.)
+
+**Soft clear** (part of every `make run`, so of `make check` and of every random layer). The test program starts the
+layer, waits until the accelerator has been busy for a tenth of the job, two tenths, up to eight tenths, and writes
+N-EUREKA's soft clear. The job given up takes its weights from the MRAM with and without prefetch and from the SRAM
+in turns. Then the layer runs again from the start. The accelerator must stop within four cycles and must not report
+a job as done; its inputs, scales, biases and weights must be untouched; the next job must be right, read as many
+weight words and take as long as an undisturbed job (2 cycles allowed).
+
+This found a fault in our own weight port. A weight word that the accelerator had asked for and that was still on its
+way out of the MRAM at the moment of the clear stayed at the head of the MRAM's answers. The next job received it as
+its first weight word, every later word arrived one place late, and every job after that was wrong too, until a
+reset: 1,776 to 1,893 wrong output bytes on the 3x3 layers of `make check`. Whether it happens depends on the cycle
+of the clear, so the first layers tried passed. A job that ends by itself never leaves such a word behind, which is
+why the fault could not show before; software that gives a job up, for example after a time limit, would have met it.
+The fix is in `rtl/weight_port_adapter.sv`: when the accelerator is not busy, the read-ahead stage throws away every
+answer still on its way, also the ones that had been asked for, and the list of open requests is emptied. A complete
+job takes exactly as many cycles as before (`results/check_cycles.txt` is unchanged). Taking either half of the
+fix out again (`scripts/mutation.py --only G1,G2`) makes `make check` fail.
+
+**Reset** (`make check-reset`, about two minutes; `+reset_busy=<n>` for the test bench). The test bench pulls the
+reset in the cycle in which the accelerator has been busy for n cycles in total, so always inside a job, for six
+values of n: with up to nine MRAM answers on their way, and once while the fast DMA copies. The memories keep their
+content, as on a chip. The program starts again from its first instruction and must pass every experiment. It does,
+at all six places.
 
 ## Changes to third-party code
 

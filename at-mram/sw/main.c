@@ -16,6 +16,8 @@ _Static_assert(sizeof(l_input) <= 0x7000 && sizeof(l_golden) <= 0x4000 &&
 static const layer_t layer = {L_H, L_W, L_HIN, L_WIN, L_KIN, L_KOUT, L_FS, L_DW, L_PAD, L_SHIFT, L_STREAM,
                               A_IN, A_OUT, A_SCALE, A_BIAS, L_PAD, L_STRIDE == 1 ? L_PAD : 0, L_STRIDE, 128, 0};
 
+static uint64_t plain_busy;   // busy cycles of the first, undisturbed job
+
 static int check(void) {
   int errors = 0;
   for (uint32_t i = 0; i < sizeof(l_golden); i++) {
@@ -31,6 +33,7 @@ static int experiment(const char *name, uint32_t weights, uint32_t flags, uint32
   for (uint32_t i = 0; i < sizeof(l_golden); i += 8) R64(TCDM + A_OUT + i) = 0xA5A5A5A5A5A5A5A5UL;
   run_layer(&layer, weights, flags | (L_SIGNED ? SIGNED_W : 0));
   uint64_t busy = BUSY_CYCLES, reads = WEIGHT_READS, acc = TCDM_ACC, err = ERRORS, drops = WEIGHT_DROPS;
+  if (!plain_busy) plain_busy = busy;
   int e = check();
   puts_("== "); puts_(name); putch('\n');
   kv("  wrong output bytes      ", e);
@@ -178,6 +181,56 @@ static int experiment_errors(void) {
   return e;
 }
 
+static uint32_t differs(uint64_t at, const void *want, uint32_t bytes) {   // counts words, and the bytes of the tail
+  uint32_t n = 0, i = 0;
+  for (; i + 8 <= bytes; i += 8) n += R64(at + i) != *(const uint64_t *)((const uint8_t *)want + i);
+  for (; i < bytes; i++) n += *(volatile uint8_t *)(at + i) != ((const uint8_t *)want)[i];
+  return n;
+}
+// A job is given up in the middle with a soft clear, at up to eight places spread over its length, and then run again
+// from the start. The accelerator must stop at once, must not report a job as done, and the next job must be right and
+// take as long as an undisturbed one. (After the mid-run clear and reset tests of core-v-verif.)
+static int experiment_abort(uint32_t expect_reads) {
+  static const uint32_t source[3] = {FROM_MRAM | PREFETCH, FROM_MRAM, FROM_TCDM};
+  int e = 0, stopped = 0;
+  uint64_t worst = 0;
+  copy_to_window(TCDM + A_WTCDM, l_weight, sizeof(l_weight));   // the DMA experiments left junk there
+  for (uint64_t k = 1; k <= 8; k++) {
+    uint64_t stop = k * plain_busy / 10 + k;
+    uint32_t from = source[k % 3];               // the job given up takes its weights from each source in turn
+    clear_output();
+    start_layer(&layer, from == FROM_TCDM ? A_WTCDM : M_WEIGHT, from | (L_SIGNED ? SIGNED_W : 0));
+    while (BUSY_CYCLES < stop && !done);
+    if (done) continue;                          // a very short job can be over before the CPU looks
+    stopped++;
+    R32(ACC + 0x14) = 0;                         // soft clear
+    uint64_t at = BUSY_CYCLES;
+    for (volatile int i = 0; i < 50; i++);
+    uint64_t later = BUSY_CYCLES;
+    if (later - at > 4) { puts_("  still busy after the soft clear at "); putu(stop); kv(", cycles ", later - at); e++; }
+    if (done) { kv("  a job given up reported itself done, stop at ", stop); e++; }
+    uint32_t changed = differs(TCDM + A_IN, l_input, sizeof(l_input)) + differs(TCDM + A_SCALE, l_scale, sizeof(l_scale)) +
+                       differs(TCDM + A_BIAS, l_bias, sizeof(l_bias)) + differs(TCDM + A_WTCDM, l_weight, sizeof(l_weight));
+    if (changed) { puts_("  a job given up at "); putu(stop); kv(" changed its own inputs, words ", changed); e++; }
+    clear_output();
+    run_layer(&layer, M_WEIGHT, FROM_MRAM | PREFETCH | (L_SIGNED ? SIGNED_W : 0));
+    uint64_t busy = BUSY_CYCLES, d = busy > plain_busy ? busy - plain_busy : plain_busy - busy;
+    if (d > worst) worst = d;
+    int wrong = check();
+    if (wrong) { puts_("  after a stop at "); putu(stop); kv(": wrong output bytes ", wrong); e += wrong; }
+    if (WEIGHT_READS - WEIGHT_DROPS != expect_reads) { kv("  unexpected number of MRAM reads after a stop at ", stop); e++; }
+    if (ERRORS) { kv("  errors counted after a stop at ", stop); e++; }
+  }
+  puts_("== job given up with a soft clear, then run again\n");
+  kv("  jobs given up           ", stopped);
+  kv("  complaints              ", e);
+  kv("  busy cycles differ from an undisturbed job by at most ", worst);
+#ifndef RANDOM_TIMING                             // with random memory timing no two jobs take the same time
+  if (worst > 2) e++;
+#endif
+  return e;
+}
+
 #ifdef CPU_REFERENCE
 static uint8_t cpu_out[sizeof(l_golden)];
 static int cpu_reference(void) {
@@ -253,6 +306,7 @@ int main(void) {
   fail += experiment_dma(0, reads);
   fail += experiment_dma(1, reads);
   fail += experiment_cpu(reads);
+  fail += experiment_abort(reads);          // before the weights are moved
 #if L_FS == 3
   fail += experiment_moved(used, reads);
 #endif

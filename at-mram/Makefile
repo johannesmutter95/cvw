@@ -29,7 +29,7 @@ SIGNED ?= 0
 #   EARLY=0     switches off early input loading: with prefetch, the accelerator otherwise loads the next inputs already
 #               while it scales and writes out results. Applies to make run, make net and make mobilenet FLOW=fused.
 EARLY ?= 1
-ADEF := $(if $(AHEAD),-DAHEAD=$(AHEAD)) $(if $(filter 1,$(EARLY)),-DEARLY_LOAD)
+ADEF := $(if $(AHEAD),-DAHEAD=$(AHEAD)) $(if $(filter 1,$(EARLY)),-DEARLY_LOAD) $(if $(JITTER),-DRANDOM_TIMING)
 
 #   FPGA=1      the 128 KiB program RAM of rtl/fpga_top.sv instead of 1 MiB (enough for tiles and mobilenet)
 FPGA ?=
@@ -73,7 +73,7 @@ M = $(B)/mobilenet_$(FLOW)_$(basename $(notdir $(IMAGE)))_$(WEIGHTS)_$(DMA_WAYS)
 NET ?= small
 
 
-.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-tcdm check-regs check-random check-photo FORCE
+.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-tcdm check-regs check-reset check-random check-photo FORCE
 #   make check        the short regression that runs on every push (.github/workflows/at-mram.yml): one layer of every
 #                     kind, each with weights from MRAM and from SRAM, every output byte compared. About a minute after the build.
 #   make check-photo  the nightly one: the trained MobileNet-V2 on one photo (scripts/fetch_model.sh fetches model and photo)
@@ -112,6 +112,15 @@ $(B)/tcdm/Vtb_tcdm: rtl/tcdm.sv tb/tb_tcdm.sv tb/sim_jitter.sv
 #   make check-regs   the registers (sw/regs.c): values after reset, read back, counters, writes while a copy runs. Seconds.
 check-regs: $(B)/obj/Vtb_at_mram $(B)/regs.hex
 	$(B)/obj/Vtb_at_mram +image=$(B)/regs.hex $(SIM)
+#   make check-reset  a reset in the middle of a job (RESETS = accelerator busy cycles before it): the program starts
+#                     again and has to pass. About 20 s per reset.
+RESETS ?= 300 2000 3700 5000 6800 8200
+check-reset:
+	@set -e; for n in $(RESETS); do \
+	  $(MAKE) --no-print-directory run KERNEL=3 PAD=1 KIN=32 KOUT=32 SIMARGS="+reset_busy=$$n $(SIMARGS)" > $(B)/reset.log 2>&1 || { cat $(B)/reset.log; exit 1; }; \
+	  grep "^\[tb\] reset" $(B)/reset.log; \
+	done
+	@echo "at-mram check-reset: every run passed after its reset"
 #   make check-random  layers of random shape and options (scripts/random_layers.py): COUNT= layers from RSEED=,
 #                     RJITTER=1 gives each of them random memory timing as well. About 15 seconds a layer.
 COUNT ?= 20

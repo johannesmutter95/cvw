@@ -41,7 +41,9 @@ module tb_at_mram #(parameter int unsigned PE = 4);
 
   // program image
   string  image, l2_image, l2_expect, mram_image;
-  longint cycles, max_cycles;
+  longint cycles, max_cycles, reset_busy, busy_total = 0;
+  int     resets = 0;
+  always_ff @(posedge clk) if (sub.busy) busy_total <= busy_total + 1;
   initial begin
     if (!$value$plusargs("image=%s", image)) $fatal(1, "missing +image=");
     if (!$value$plusargs("max_cycles=%d", max_cycles)) max_cycles = 5_000_000;
@@ -52,6 +54,18 @@ module tb_at_mram #(parameter int unsigned PE = 4);
     if (!$value$plusargs("l2_expect=%s", l2_expect)) l2_expect = "";
     repeat (20) @(posedge clk);
     reset_ext <= 0;
+    // +reset_busy=<n>: one more reset, in the cycle in which the accelerator has been busy for n cycles in total, so in
+    // the middle of a job. The memories keep their content, as on a chip, and the program starts again from its first
+    // instruction; it has to pass as if nothing had happened.
+    if ($value$plusargs("reset_busy=%d", reset_busy)) begin
+      while (busy_total < reset_busy) @(posedge clk);
+      $display("\n[tb] reset at cycle %0d: accelerator %s, fast DMA %s, %0d MRAM answers on their way", cycles,
+               sub.busy ? "busy" : "idle", sub.dma_busy ? "copying" : "idle", sub.mr_cnt_q);
+      reset_ext <= 1;
+      repeat (20) @(posedge clk);
+      reset_ext <= 0;
+      resets = 1;
+    end
   end
 
   // simulation-only console and exit: stores to the unused boot-ROM-side word 0x9FFFF0/F8 of the window
@@ -76,6 +90,7 @@ module tb_at_mram #(parameter int unsigned PE = 4);
         end
         if (sub.i_checks.withdrawn != 0)
           $display("[tb] note: the accelerator took back %0d weight requests before they were granted", sub.i_checks.withdrawn);
+        if ($test$plusargs("reset_busy") && resets == 0) $fatal(1, "[tb] FAIL: the program ended before the reset");
         $display("[tb] PASS");
         $finish;
       end

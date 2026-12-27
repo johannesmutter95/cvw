@@ -158,6 +158,15 @@ MUTANTS = [
      "if (wr_ctrl & reg_i == 13'd1) lock_q <= hwdata_i[0];",
      "if (wr_ctrl & reg_i == 13'd1) lock_q <= hwdata_i[1];",
      "MRAM_LOCK takes the wrong bit"),
+    # -- a job given up
+    ("G1", "data", "rtl/weight_port_adapter.sv",
+     "if (PW'(i - 32'(rp_q[PW-1:0])) < outstanding) drop_q[i] <= 1'b1;",
+     "if (PW'(i - 32'(rp_q[PW-1:0])) < outstanding) drop_q[i] <= drop_q[i];",
+     "a weight word asked for before a soft clear is kept for the next job"),
+    ("G2", "data", "rtl/weight_port_adapter.sv",
+     "if (flush_i) begin wp_q <= '0; rp_q <= '0; cnt_q <= '0; end",
+     "if (flush_i) begin end",
+     "the open weight requests of a job given up stay in the list"),
     # -- our changes to N-EUREKA
     ("N1", "data", CTRL,
      "assign prefetch_pulse = prefetch_enable & ~prefetch_started_q;",
@@ -177,9 +186,9 @@ MUTANTS = [
      "signed weights: every bit plane counts negative, not only the top one"),
 ]
 
-# Tests in the order they are tried. A run is cut off after 1,000,000 cycles (the longest takes 220,000), the whole
+# Tests in the order they are tried. A run is cut off after 3,000,000 cycles (the longest takes 1,500,000), the whole
 # photo after 4,000,000 (it takes 2,900,000).
-LIMIT = "SIMARGS=+max_cycles=1000000"
+LIMIT = "SIMARGS=+max_cycles=3000000"
 TESTS = [
     ("registers", ["check-regs", LIMIT]),
     ("layers", ["check", LIMIT]),

@@ -92,6 +92,8 @@ module weight_port_adapter #(
       if (push) wp_q <= wp_q + 1'b1;
       if (pop)  rp_q <= rp_q + 1'b1;
       cnt_q <= cnt_q + (PW+1)'(push) - (PW+1)'(pop);
+      // a job that is given up leaves requests behind whose answers the read-ahead stage throws away
+      if (flush_i) begin wp_q <= '0; rp_q <= '0; cnt_q <= '0; end
     end
   always_ff @(posedge clk_i)
     if (push) meta_q[wp_q] <= '{wide: wide_i, reuse: ~second_q, offs: add_i[4:2]};
@@ -109,7 +111,8 @@ module weight_port_adapter #(
   assign pair      = {a_data, keep_q} >> {head.offs, 5'b0};
   assign data_o    = head.wide ? pair[287:0] : {32'b0, a_data};
   always_ff @(posedge clk_i or negedge rst_ni)
-    if (~rst_ni)                    have_first_q <= 1'b0;
+    if (~rst_ni)                have_first_q <= 1'b0;
+    else if (flush_i)           have_first_q <= 1'b0;
     else if (a_valid & a_ready) have_first_q <= first;
   always_ff @(posedge clk_i)
     if (a_valid & a_ready) keep_q <= a_data;
@@ -215,6 +218,14 @@ module mram_read_ahead #(
         cp_q <= ip_q;
         for (int unsigned i = 0; i < DEPTH; i++)
           if (PW'(i - 32'(cp_q[PW-1:0])) < waiting) drop_q[i] <= 1'b1;
+      end
+      // The end of a job, or a soft clear in the middle of one: nobody will take the answers still on their way, not
+      // even those the accelerator had asked for itself. Left alone, such an answer would stay at the head and be
+      // handed to the next job as its first weight word.
+      if (flush_i) begin
+        cp_q <= ip_q;
+        for (int unsigned i = 0; i < DEPTH; i++)
+          if (PW'(i - 32'(rp_q[PW-1:0])) < outstanding) drop_q[i] <= 1'b1;
       end
       if (stop) armed_q <= 1'b0;
       if (issue) begin
