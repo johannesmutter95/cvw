@@ -15,8 +15,8 @@ Trained 8-bit MobileNet-V2 on one photo, complete network, results bit-identical
 
 | Cycles per photo | Weights stay in MRAM | Weights copied by DMA | saved | at 360 MHz, in MRAM |
 |---|---|---|---|---|
-| 6x6 processing elements | 1,944,228 | 3,080,447 | 37% | 5.4 ms |
-| 4x4 processing elements | 2,745,409 | 3,862,596 | 29% | 7.6 ms |
+| 6x6 processing elements | 1,831,434 | 3,080,447 | 41% | 5.1 ms |
+| 4x4 processing elements | 2,737,716 | 3,862,596 | 29% | 7.6 ms |
 
 The Siracusa paper reports 7.3 ms and 27% for its 6x6 chip. Read the comparison with care: the lead comes from the memory
 flow described in "Keeping data in L1 between layers", this is a simulation with an ideal second-level memory, and
@@ -364,6 +364,40 @@ Two further changes, measured on top of the read-ahead (whole photo, `FLOW=fused
 - **Checked:** the goldfish photo at 4x4 and 6x6 with and without `SIGNED=1`, and with copied weights; single 1x1, 3x3,
   depthwise and stride-2 layers with `make run SIGNED=1`. All outputs matched.
 
+### Loading the next inputs early
+
+Added after everything above; the tables above show the state before this change.
+
+A cycle trace of single layers showed what limits the accelerator at 6x6: the memory port for activations, not the
+multipliers. A 1x1 layer needs 36 accesses to load the inputs of one group of 32 channels and computes on them for
+32 cycles; a depthwise layer loads 64 words per image patch and computes for about 50 cycles. After every patch the
+results are scaled and written out, which takes 67 cycles at 6x6, and for 22 of them the port is idle. N-EUREKA started
+to load the inputs of the patch after next only when the next computation began.
+
+With configuration bit 29 (`PREFETCH_TAIL`, `patches/neureka-early-input-load.patch`) that load starts as soon as the
+finished patch's input buffer is free, while its results are scaled and written out. The input features get a source
+of their own in N-EUREKA's streamer, and a priority stage at the memory port lets the scale, bias and output accesses
+go first, so the load only uses cycles that were idle. `make EARLY=0` switches it off.
+
+| Cycles per photo, `FLOW=fused`, one-way DMA, weights in MRAM | before | early loading (default) | early loading + `SIGNED=1` |
+|---|---|---|---|
+| 6x6 | 1,944,228 | 1,831,434 (5.8% fewer) | 1,792,657 (7.8% fewer) |
+| 4x4 | 2,745,409 | 2,737,716 (0.3% fewer) | 2,430,618 (11.5% fewer) |
+
+- **Results are unchanged.** All runs are bit-identical to the Python model; `make check` and `make net` pass with the
+  option on and off.
+- **Where it helps.** At 6x6 the depthwise layers and the pooling get 15 to 18% faster, 1x1 layers and additions 2 to 3%,
+  standard 3x3 nothing. At 4x4 loading a patch is quicker than computing on it, so there was nothing to wait for; with
+  signed weights the computation gets shorter and the two changes together save more than either alone (4.4% + 0.3%
+  alone, 11.5% together).
+- **Cost.** One more address generator with its output register in the streamer, and a 2:1 multiplexer on the
+  288-bit memory port. Not synthesised yet.
+- **Not in the Amazon version yet.** `make f2-image` builds its program without the option, because that path was not
+  simulated again.
+- **What is left.** At 6x6 a wide 1x1 layer still needs 36 port cycles per 32 computing cycles, so the port stays the
+  limit there. Going further means fewer or wider accesses per group (the port carries 36 bytes, a load uses 32), or a
+  second port on the activation memory.
+
 ## Energy estimate
 
     python3 model/energy.py results/goldfish_6x6_mram_2way.log results/goldfish_6x6_dma_2way.log
@@ -578,6 +612,8 @@ takes 46 ms (2,899,903 cycles), plus about 4 ms for start-up and printing.
   data and the first job of every run was wrong. The pin is now tied to zero; 8 of 8 random starts are correct.
 - N-EUREKA addition, `patches/neureka-signed-weights.patch`: two configuration bits. Bit 27 skips the weight offset
   pass, bit 28 negates the top bit plane of the weights (the scale stage already had an unused `invert` input).
+- N-EUREKA speed-up, `patches/neureka-early-input-load.patch`: configuration bit 29 lets the load of the next inputs
+  start while results are scaled and written out, see "Loading the next inputs early".
 - N-EUREKA speed-up, also in the patch: input prefetch starts with the weight offset phase of a patch instead of halfway
   through the accumulations.
 

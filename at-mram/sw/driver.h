@@ -112,7 +112,13 @@ static uint32_t rem(uint32_t n, uint32_t t) { return n % t ? n % t : t; }
 
 // NO_OFFSET: the accelerator skips its weight offset pass; only right if the weights' zero point is 0.
 // SIGNED_W: the weights are stored as two's complement (real value, top bit plane negative); no offset pass either.
-enum { FROM_TCDM = 0, FROM_MRAM = 1 << 9, PREFETCH = 1 << 10, NO_OFFSET = 1 << 27, SIGNED_W = 1 << 28 | 1 << 27 };
+// EARLY_LOAD (the default, make EARLY=0 switches it off): with prefetch, the next inputs are loaded already while results are scaled and written out.
+#ifdef EARLY_LOAD
+#define PREFETCH_BITS (1 << 10 | 1 << 29)
+#else
+#define PREFETCH_BITS (1 << 10)
+#endif
+enum { FROM_TCDM = 0, FROM_MRAM = 1 << 9, PREFETCH = PREFETCH_BITS, NO_OFFSET = 1 << 27, SIGNED_W = 1 << 28 | 1 << 27 };
 
 // The accelerator's 24 job registers for one layer. They depend only on the layer, not on the image, so a program
 // that runs the same jobs for every image can work them out once (sw/fused.c).

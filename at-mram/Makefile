@@ -26,7 +26,10 @@ AHEAD ?=
 #   SIGNED=1    weights stored as two's complement, so that the accelerator skips its weight offset pass.
 #               For make mobilenet (FLOW=fused) this clips a few weights of the network, see README.
 SIGNED ?= 0
-ADEF := $(if $(AHEAD),-DAHEAD=$(AHEAD))
+#   EARLY=0     switches off early input loading: with prefetch, the accelerator otherwise loads the next inputs already
+#               while it scales and writes out results. Applies to make run, make net and make mobilenet FLOW=fused.
+EARLY ?= 1
+ADEF := $(if $(AHEAD),-DAHEAD=$(AHEAD)) $(if $(filter 1,$(EARLY)),-DEARLY_LOAD)
 
 #   FPGA=1      the 128 KiB program RAM of rtl/fpga_top.sv instead of 1 MiB (enough for tiles and mobilenet)
 FPGA ?=
@@ -60,7 +63,7 @@ MN_GEN  = $(if $(filter fused,$(FLOW)),model/gen_fused.py --signed $(SIGNED) $(i
 MN_PROG = $(if $(filter fused,$(FLOW)),fused,tiles)
 MODEL ?= deps/mobilenet_v2_1.0_224_quant.tflite
 IMAGE ?=
-M = $(B)/mobilenet_$(FLOW)_$(basename $(notdir $(IMAGE)))_$(WEIGHTS)_$(DMA_WAYS)$(if $(filter 1,$(SIGNED)),_signed)$(subst /,of,$(CHECK))
+M = $(B)/mobilenet_$(FLOW)_$(basename $(notdir $(IMAGE)))_$(WEIGHTS)_$(DMA_WAYS)$(if $(filter 1,$(SIGNED)),_signed)$(if $(filter 1,$(EARLY)),_early)$(subst /,of,$(CHECK))
 NET ?= small
 
 

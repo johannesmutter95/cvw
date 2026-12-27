@@ -27,4 +27,5 @@ if [ ! -d "$EXT/neureka/.git" ]; then
   git -C "$EXT/neureka" apply "$HERE/patches/neureka-fpga.patch"
   git -C "$EXT/neureka" apply "$HERE/patches/neureka-tie-test-mode-pin.patch"
   git -C "$EXT/neureka" apply "$HERE/patches/neureka-signed-weights.patch"
+  git -C "$EXT/neureka" apply "$HERE/patches/neureka-early-input-load.patch"
 fi
