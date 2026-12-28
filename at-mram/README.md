@@ -812,6 +812,45 @@ values of n: with up to nine MRAM answers on their way, and once while the fast 
 content, as on a chip. The program starts again from its first instruction and must pass every experiment. It does,
 at all six places.
 
+## Sleep: Wally's clock stops while it waits
+
+During a photo the CPU does almost nothing: it starts a job, executes `wfi` and waits for the interrupt. In `wfi`
+Wally stalls its pipeline, but its clock keeps running, and a running clock is most of what an idle core costs.
+cv32e40p has a sleep unit that stops the core's clock for that time; `SLEEP=1` does the same here, for any target
+that simulates.
+
+The clock of the whole Wally SoC (core, caches, RAM, CLINT, PLIC, GPIO) passes a clock gate. It stands still while
+
+- the core says that it waits in `wfi`,
+- the subsystem's interrupt line is low,
+- and the bus to the subsystem is idle, so that no answer of the subsystem can be missed.
+
+It runs again in the cycle in which the subsystem raises its interrupt. The interrupt then travels through GPIO and
+PLIC to the core as usual. The subsystem (accelerator, memories, DMAs) keeps its clock. Wally itself is not
+changed: the gate and the three conditions are in the test bench (`tb/tb_at_mram.sv`), which reads the core's own
+signal `WaitM`. A chip or an FPGA needs that signal as an output of `wallypipelinedsoc`, a three-line change in Wally
+that is not made here, and its library's gate cell (a BUFGCE on an FPGA).
+
+| 4x4 | Without sleep | `SLEEP=1` |
+|---|---:|---:|
+| whole photo, cycles from start to end of the program | 2,908,478 | 2,905,921 |
+| of which Wally's clock stands still | 0 | 2,631,452 (91%) |
+| wrong output values | 0 | 0 |
+| `make check`: accelerator cycles of the seven layers | as recorded | as recorded |
+
+Checked with `SLEEP=1`: `make check`, also with random memory timing, `make check-tiles` (clock off for 80% of a
+block), `make check-photo`, `make check-regs` and a reset in the middle of a job. Two bugs planted by hand: without
+the interrupt in the condition Wally never wakes and the run ends at the time limit, so the tests notice. Without
+the bus in the condition every test still passes, because Wally has finished its bus accesses before it reaches
+`wfi` in all our programs; that condition is a safety net no test reaches.
+
+What it is worth in energy is not in the estimate above: that model has one figure for the whole cluster and none
+for the cores alone. The figure that can be given is the 91%.
+
+Limits. While the clock stands, `mcycle` and the CLINT's timer stand too. A program therefore must not sleep this
+way while it waits for a timer interrupt, and the cycle counts the programs print with `SLEEP=1` leave the sleeping
+time out (the test bench's count and `BUSY_CYCLES` are right). A chip would keep the timer on the running clock.
+
 ## Changes to third-party code
 
 - Wally: none. Only the configuration differs from rv64gc: external window at 0x90000000 marked as uncached

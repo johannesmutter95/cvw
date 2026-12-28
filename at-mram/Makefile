@@ -45,8 +45,10 @@ VFLAGS := $(if $(FPGA),-DAT_MRAM_FPGA) --binary --timing --assert -j 0 --top-mod
 #               seeded by n. Results must not change, only cycle counts. See README "Tests of the tests".
 #   SIMARGS=    further arguments for the simulation, e.g. +max_cycles=
 JITTER ?=
+#   SLEEP=1     Wally's clock stands still while Wally waits in wfi for the accelerator (README, "Sleep")
+SLEEP ?=
 SIMARGS ?=
-SIM := $(if $(JITTER),+jitter=$(JITTER)) $(SIMARGS)
+SIM := $(if $(JITTER),+jitter=$(JITTER)) $(if $(SLEEP),+sleep) $(SIMARGS)
 #   PE=6        6x6 processing elements as in Siracusa instead of 4x4 (any target)
 #   make net    build and run a network   (NET=small|bottleneck, SEED=, SIZE=,
 #               VARIANTS=bit mask of the weight placements to run, see sw/network.c)
@@ -80,7 +82,7 @@ NET ?= small
 #                     With the default settings the accelerator's cycle counts are also compared with results/check_cycles.txt,
 #                     because a change that only makes the design slower leaves every output byte right. After a change
 #                     that is meant to alter the speed, copy build/pe4/cycles.txt over that file.
-CYCLES_FIXED := $(if $(JITTER)$(AHEAD)$(FPGA)$(filter-out 4,$(PE))$(filter-out 1,$(EARLY)),,yes)
+CYCLES_FIXED := $(if $(JITTER)$(SLEEP)$(AHEAD)$(FPGA)$(filter-out 4,$(PE))$(filter-out 1,$(EARLY)),,yes)
 check:
 	@rm -f $(B)/cycles.txt
 	@set -e; for a in "" "H=7 W=5 KIN=40 KOUT=24 SEED=3" "KERNEL=3 PAD=1 KIN=32 KOUT=32" "KERNEL=3dw PAD=1 KIN=32 KOUT=32" \

@@ -16,8 +16,21 @@ module tb_at_mram #(parameter int unsigned PE = 4);
   logic [1:0]           HTRANS;
   logic                 irq;
 
+  // +sleep: Wally's clock stands still while Wally waits in wfi for the accelerator (after the sleep unit of
+  // cv32e40p). The clock stops only when the bus to the subsystem is idle, and runs again in the cycle in which the
+  // subsystem raises its interrupt, so the interrupt travels through GPIO and PLIC as usual. The subsystem itself
+  // keeps its clock. Wally is not changed: the test bench reads the core's own "waiting in wfi" signal; a chip
+  // would need that signal as an output of wallypipelinedsoc. While the clock stands, mcycle and the CLINT timer
+  // stand too, so a program that sleeps this way must not wait for a timer interrupt.
+  logic   sleep_on, sleep, clk_cpu;
+  longint slept = 0;
+  initial sleep_on = $test$plusargs("sleep");
+  assign sleep = sleep_on & ~reset_ext & soc.core.WaitM & ~irq & (HTRANS == 2'b00) & HREADYEXT;
+  clock_gate i_sleep_gate (.clk_i(clk), .en_i(~sleep), .clk_o(clk_cpu));
+  always_ff @(posedge clk) if (sleep) slept <= slept + 1;
+
   wallypipelinedsoc #(P) soc (
-    .clk, .reset_ext, .reset(),
+    .clk(clk_cpu), .reset_ext, .reset(),
     .HRDATAEXT, .HREADYEXT, .HRESPEXT, .HSELEXT, .ExternalStall(1'b0),
     .HCLK, .HRESETn, .HADDR, .HWDATA, .HWSTRB, .HWRITE, .HSIZE(), .HBURST(), .HPROT(), .HTRANS,
     .HMASTLOCK(), .HREADY,
@@ -27,7 +40,7 @@ module tb_at_mram #(parameter int unsigned PE = 4);
   );
 
   at_mram_subsystem #(.PE_H(PE), .PE_W(PE)) sub (
-    .clk_i(HCLK), .rst_ni(HRESETn),
+    .clk_i(clk), .rst_ni(HRESETn),               // never the gated clock
     .hsel_i(HSELEXT), .haddr_i(HADDR[31:0]), .hwdata_i(HWDATA), .hwstrb_i(HWSTRB), .hwrite_i(HWRITE),
     .htrans_i(HTRANS), .hready_i(HREADY), .hrdata_o(HRDATAEXT), .hreadyout_o(HREADYEXT),
     .hresp_o(HRESPEXT), .irq_o(irq),
@@ -91,6 +104,7 @@ module tb_at_mram #(parameter int unsigned PE = 4);
         if (sub.i_checks.withdrawn != 0)
           $display("[tb] note: the accelerator took back %0d weight requests before they were granted", sub.i_checks.withdrawn);
         if ($test$plusargs("reset_busy") && resets == 0) $fatal(1, "[tb] FAIL: the program ended before the reset");
+        if (sleep_on) $display("[tb] Wally's clock stood still for %0d of %0d cycles", slept, cycles);
         $display("[tb] PASS");
         $finish;
       end
@@ -102,4 +116,20 @@ module tb_at_mram #(parameter int unsigned PE = 4);
     cycles <= cycles + 1;
     if (cycles > max_cycles) $fatal(1, "[tb] TIMEOUT");
   end
+endmodule
+
+
+// clock_gate - stops a clock without a glitch: the enable is taken over only while the clock is low.
+//
+// The usual latch-and-AND cell; a chip uses the cell of its library here, an FPGA a BUFGCE.
+module clock_gate (
+  input  logic clk_i,
+  input  logic en_i,
+  output logic clk_o
+);
+  logic en_q;
+  /* verilator lint_off LATCH */
+  always_latch if (~clk_i) en_q = en_i;
+  /* verilator lint_on LATCH */
+  assign clk_o = clk_i & en_q;
 endmodule

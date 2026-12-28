@@ -83,6 +83,7 @@ jobs:
         make check-reset              # a reset in the middle of a job, six times
         make check JITTER=1           # the same with random memory timing
         make check-tiles JITTER=1
+        make check-tiles SLEEP=1      # Wally's clock stopped while it waits for the accelerator
         make check-random COUNT=20    # layers of random shape and options
 
     - name: Whole photo
@@ -92,6 +93,7 @@ jobs:
         scripts/fetch_model.sh
         export PATH="$HOME/verilator/bin:$PATH"
         make check-photo
+        make check-photo SLEEP=1
         make check-random COUNT=100 RJITTER=1 RSEED="$(date +%j)"   # other layers every night; the log names the seed
 
     - name: Keep the build log if something failed
