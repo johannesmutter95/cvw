@@ -81,6 +81,7 @@ jobs:
         make check-tcdm               # the activation memory alone: promised slots, random accesses
         make check-regs               # registers: reset values, read back, writes while a copy runs
         make check-reset              # a reset in the middle of a job, six times
+        make check-modes              # accelerator modes MobileNet-V2 never uses
         make check JITTER=1           # the same with random memory timing
         make check-tiles JITTER=1
         make check-tiles SLEEP=1      # Wally's clock stopped while it waits for the accelerator

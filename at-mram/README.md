@@ -43,6 +43,7 @@ Wally's own tool chain and `setup.sh` are not needed.
     make check-tcdm                # the activation memory alone, see "Tests of the tests"
     make check-regs                # the registers: values after reset, read back, writes while a copy runs
     make check-reset               # a reset in the middle of a job, six times; the program must pass afterwards
+    make check-modes               # N-EUREKA modes MobileNet-V2 never uses: unscaled sums, shift per channel, preloaded sums
     make check JITTER=1            # the same checks with random memory timing, see "Tests of the tests"
     make run                       # 8x8 pixels, 64 -> 64 channels
     make run H=7 W=5 KIN=40 KOUT=24 SEED=3
@@ -781,7 +782,7 @@ weights and no layer, and runs before anything else has written a register:
 It found no fault. Seven bugs planted in these registers and in the error counting of the section above
 (`scripts/mutation.py --only C1,C2,C3,C4,C5,C6,C7`) are all noticed: four by this test (`READ_AHEAD` not limited, a
 copy restarted by a write, the first error kept over a clear, `MRAM_LOCK` taking the wrong bit) and three by the
-wrong-address experiment at the end of `make check`. `scripts/mutation.py` now plants 36 bugs; the tables in "Tests
+wrong-address experiment at the end of `make check`. `scripts/mutation.py` now plants 37 bugs; the tables in "Tests
 of the tests" are from the run of the first 27.
 
 ## Giving a job up: soft clear and reset
@@ -850,6 +851,55 @@ for the cores alone. The figure that can be given is the 91%.
 Limits. While the clock stands, `mcycle` and the CLINT's timer stand too. A program therefore must not sleep this
 way while it waits for a timer interrupt, and the cycle counts the programs print with `SLEEP=1` leave the sleeping
 time out (the test bench's count and `BUSY_CYCLES` are right). A chip would keep the timer on the running clock.
+
+## Modes MobileNet-V2 never uses
+
+Line coverage had shown that no test reaches three of N-EUREKA's modes. `make check-modes` (`sw/modes.c`,
+`model/gen_modes.py`; four layers, a few seconds each) runs one layer in each of them and compares every output
+with what Python computes:
+
+| Mode | CONFIG0 | What N-EUREKA does |
+|---|---|---|
+| unscaled sums | bit 4 off, bits 22:21 = 2 | writes the sums themselves, 32 bits per output channel, four times the bytes per pixel |
+| shift per channel | bit 24 | reads one shift per output channel from memory (pointer in job register 4) |
+| preloaded sums, 32 bits | bits 14 and 15 | the sums start from values in memory (pointer in job register 24) instead of from 0 |
+| preloaded sums, 8 bits | bit 14 | the same with bytes, which it takes as two's complement |
+
+The four layers are a 1x1 layer, a 1x1 and a 3x3 layer whose image is no multiple of the array and that have more
+than 32 output channels (40 and 64), and a depthwise layer. Each program ends with a plain job, to see that no mode
+leaves something behind.
+
+The first three modes worked at once. The preloaded sums were wrong, in 159 of 2,240 bytes, in exactly one
+situation: prefetch, an image that is no multiple of the array, and more than 32 output channels. The cause is our
+own early input loading ("Loading the next inputs early"): it loads the next inputs while the results are written
+out, and a job with preloaded sums reads its preload values through the same port right after that. Early loading
+is now switched off for jobs with preloaded sums (`patches/neureka-early-input-load.patch`, one term). Nothing
+changes for other jobs: the cycle counts of `make check` and of the whole photo are as before. MobileNet-V2 does not
+use preloaded sums, so no earlier result was affected.
+
+Checked: 4x4 and 6x6, random memory timing; with the term taken out again (`scripts/mutation.py --only N5`) the
+test fails. Not covered: 16-bit scales and outputs, and the control state `UPDATEIDX_WAIT`, which is a matter of
+timing inside N-EUREKA and cannot be asked for.
+
+### Residual additions through preloaded sums: measured, not built
+
+MobileNet-V2 has ten residual additions. Here each is a job of its own, a 1x1 layer from both operands to the sum
+(`model/mobilenet.py`, `add_layer`); together they take 118,267 of the 2,739,621 cycles of a photo, 4.3%. The idea
+was to let the layer before the addition start its sums from the other operand, so that the addition costs no job.
+
+It does not work out, for two reasons.
+
+- The preload is added to the sums as it is, before the layer's own scale. The other operand needs a factor of its
+  own first (the two operands have different scales), and N-EUREKA cannot multiply the preload. The 8-bit preload
+  is therefore of no use. A 32-bit preload has to be computed by a job with unscaled output, so a job remains.
+- Timed on the shape of the additions at 14x14 with 96 channels: the addition as it is takes 14,573 cycles. A job
+  with unscaled output takes 9,448, and starting the sums from 32-bit values makes the layer before 3,326 cycles
+  slower (four times the bytes to read, and no early loading). That is 12,774 against 14,573, 12% less, or about
+  0.5% of a photo.
+
+And the result would no longer be bit for bit TensorFlow's, because the rounding and clipping between the two layers
+would be gone. Half a percent is not worth that, so the photo program is unchanged. The modes themselves are tested
+above and stay available.
 
 ## Changes to third-party code
 

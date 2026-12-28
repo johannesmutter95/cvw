@@ -84,7 +84,7 @@ derivgen.pl                             # regenerates config/deriv/ from config/
 - `bin/` — Scripts (`wsim`, `regression-wally`, `lint-wally`, `derivgen.pl`, etc.)
 - `fpga/` — FPGA-specific files
 - `linux/` — Linux boot support
-- `at-mram/` — Wally with an N-EUREKA accelerator that reads its weights from an MRAM model (after ETH Zürich's Siracusa). Self-contained: own `Makefile`, `README.md`, Wally configuration and test bench; needs only Verilator and `riscv64-unknown-elf-gcc`, not `setup.sh`. `make deps` downloads and patches the PULP sources, `make check`, `make check-tiles`, `make check-tcdm`, `make check-regs` and `make check-reset` are the short regression, `JITTER=<seed>` repeats them with random memory timing, `make check-random` runs layers of random shape (CI: `.github/workflows/at-mram.yml`); `tb/checks.sv` holds the bus rules every simulation checks; `scripts/mutation.py` plants bugs to test the tests.
+- `at-mram/` — Wally with an N-EUREKA accelerator that reads its weights from an MRAM model (after ETH Zürich's Siracusa). Self-contained: own `Makefile`, `README.md`, Wally configuration and test bench; needs only Verilator and `riscv64-unknown-elf-gcc`, not `setup.sh`. `make deps` downloads and patches the PULP sources, `make check`, `make check-tiles`, `make check-tcdm`, `make check-regs`, `make check-reset` and `make check-modes` are the short regression, `JITTER=<seed>` repeats them with random memory timing, `make check-random` runs layers of random shape (CI: `.github/workflows/at-mram.yml`); `tb/checks.sv` holds the bus rules every simulation checks; `scripts/mutation.py` plants bugs to test the tests.
 
 ### RTL Hierarchy
 

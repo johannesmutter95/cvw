@@ -21,7 +21,7 @@ index 50c2907..732e48f 100644
 +  // finished subtile is free. The input features then have their own source in the streamer, which yields the port
 +  // to the scale, bias and output accesses.
 +  logic early, tail_state, target_buffer_idle, early_load_q;
-+  assign early      = config_.prefetch & config_.prefetch_tail & config_.wmem_sel;
++  assign early      = config_.prefetch & config_.prefetch_tail & config_.wmem_sel & ~config_.streamin;
 +  assign tail_state = (state == NORMQUANT) | (state == NORMQUANT_BIAS) | (state == NORMQUANT_SHIFT) | (state == STREAMOUT) | (state == STREAMOUT_DONE);
 +  // the buffer that is not read: it must have left its extract state before it can be loaded again
 +  assign target_buffer_idle = infeat_buffer_read_sel_q ? (flags_engine_i.flags_double_infeat_buffer.flags_even_infeat_buffer.state == IB_IDLE)

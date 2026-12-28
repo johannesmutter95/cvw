@@ -75,7 +75,7 @@ M = $(B)/mobilenet_$(FLOW)_$(basename $(notdir $(IMAGE)))_$(WEIGHTS)_$(DMA_WAYS)
 NET ?= small
 
 
-.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-tcdm check-regs check-reset check-random check-photo FORCE
+.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-tcdm check-regs check-reset check-modes check-random check-photo FORCE
 #   make check        the short regression that runs on every push (.github/workflows/at-mram.yml): one layer of every
 #                     kind, each with weights from MRAM and from SRAM, every output byte compared. About a minute after the build.
 #   make check-photo  the nightly one: the trained MobileNet-V2 on one photo (scripts/fetch_model.sh fetches model and photo)
@@ -123,6 +123,18 @@ check-reset:
 	  grep "^\[tb\] reset" $(B)/reset.log; \
 	done
 	@echo "at-mram check-reset: every run passed after its reset"
+#   make check-modes  N-EUREKA modes MobileNet-V2 never uses (sw/modes.c): unscaled sums, a shift per channel, sums that
+#                     start from values in memory. Four layers, a few seconds each.
+MODES ?= "--kernel 1 --kin 64 --kout 64" "--kernel 1 --kin 32 --kout 64 --height 7 --width 5" \
+         "--kernel 3 --pad 1 --kin 32 --kout 40 --height 7 --width 5 --seed 2" "--kernel 3dw --pad 1 --kin 64 --kout 64 --height 6 --width 7 --seed 4"
+check-modes: $(B)/obj/Vtb_at_mram
+	@set -e; for m in $(MODES); do \
+	  python3 model/gen_modes.py $$m --out $(B)/modes.h; \
+	  $(MAKE) --no-print-directory $(B)/modes.hex > /dev/null; \
+	  $(B)/obj/Vtb_at_mram +image=$(B)/modes.hex $(SIM) > $(B)/modes.log || { cat $(B)/modes.log; exit 1; }; \
+	  grep -e "^==" -e "wrong" $(B)/modes.log; \
+	done
+	@echo "at-mram check-modes: every mode matched"
 #   make check-random  layers of random shape and options (scripts/random_layers.py): COUNT= layers from RSEED=,
 #                     RJITTER=1 gives each of them random memory timing as well. About 15 seconds a layer.
 COUNT ?= 20
@@ -200,6 +212,8 @@ $(B)/network.h: FORCE
 $(B)/prog.elf: sw/main.c $(B)/layer.h
 $(B)/net.elf: sw/network.c $(B)/network.h
 $(B)/regs.elf: sw/regs.c
+$(B)/modes.elf: sw/modes.c $(B)/modes.h
+$(B)/modes.h: ;
 $(B)/%/tiles.elf: sw/tiles.c sw/answer.h sw/crt0.S sw/link.ld sw/driver.h $(B)/%/tiles.h
 	$(CROSS)gcc -march=rv64imac_zicsr -mabi=lp64 -mcmodel=medany -O2 -Wall -Wno-unused-function -ffreestanding -nostdlib -DPE_DIM=$(PE) \
 	  -DTWO_WAY=$(if $(filter 2,$(DMA_WAYS)),1,0) -I$(@D) -Isw -Wl,--defsym=_stack_top=$(STACK) -T sw/link.ld sw/crt0.S sw/tiles.c -o $@

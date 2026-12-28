@@ -180,6 +180,10 @@ MUTANTS = [
      "assign keep_loading = tail_state & (early_load_q | prefetch_pulse);",
      "assign keep_loading = 1'b0;",
      "a buffer that is being loaded early is sent back to idle"),
+    ("N5", "data", CTRL,
+     "assign early      = config_.prefetch & config_.prefetch_tail & config_.wmem_sel & ~config_.streamin;",
+     "assign early      = config_.prefetch & config_.prefetch_tail & config_.wmem_sel;",
+     "inputs are loaded early also in jobs whose sums start from values in memory"),
     ("N4", "data", "deps/neureka/rtl/array/neureka_binconv_col.sv",
      "assign scale_ctrl.invert = ctrl_i.msb_neg & ~ctrl_i.weight_offset & (scale_ctrl.shift_sel == ctrl_i.qw - 1);",
      "assign scale_ctrl.invert = ctrl_i.msb_neg & ~ctrl_i.weight_offset;",
@@ -192,6 +196,7 @@ LIMIT = "SIMARGS=+max_cycles=3000000"
 TESTS = [
     ("registers", ["check-regs", LIMIT]),
     ("layers", ["check", LIMIT]),
+    ("modes", ["check-modes"]),
     ("tiles", ["check-tiles", LIMIT]),
     ("activation memory alone", ["check-tcdm"]),
     ("layers, random timing", ["check", "JITTER=1", LIMIT]),
