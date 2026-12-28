@@ -100,6 +100,7 @@ jobs:
         make check-photo SLEEP=1
         make check-same               # N-EUREKA with and without our option patches, cycle by cycle
         make check-random COUNT=100 RJITTER=1 RSEED="$(date +%j)"   # other layers every night; the log names the seed
+        make check check-tiles MRAM_REG=1   # with the optional register on the MRAM's read data
         make coverage                 # lines of rtl/ that no test reaches, against results/coverage.txt
 
     - name: Keep the coverage report

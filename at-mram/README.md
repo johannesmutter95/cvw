@@ -995,6 +995,37 @@ moves cycle counts. What it is not: it knows the default options only (stream or
 compares it with the recorded layers. `make run QUICK=1` runs only the three plain jobs of a layer, without the
 experiments; the recording uses it.
 
+## A register on the MRAM's read data, if the clock needs it
+
+The MRAM's read data goes straight to whoever takes it: to N-EUREKA's multipliers through the weight port, and
+through the fast DMA to the write port of the activation SRAM. In a real MRAM macro the data comes late in the cycle,
+so this is a likely longest path. `MRAM_REG=1` (a parameter of `at_mram_subsystem`, `make ... MRAM_REG=1`, own build
+directory) puts a register between the MRAM and all of them. It takes a word whenever it is empty or its word is being
+taken, so every word arrives one cycle later and the rate stays the same. It is off by default, and with it off the
+hardware is the same as before.
+
+What it costs, 4x4:
+
+| | without | with | |
+|---|---|---|---|
+| 1x1 layer, 8x8, 64 to 64 channels, MRAM with prefetch | 1,147 | 1,163 | +1.4% |
+| 3x3 layer, 8x8, 32 to 32 channels | 1,442 | 1,444 | +0.1% |
+| depthwise layer | 432 | 432 | 0 |
+| any layer with the weights in the SRAM | | | 0 |
+| the whole photo | 2,739,621 | 2,765,425 | +0.9% |
+
+The 1x1 layers pay because they read a weight word nearly every cycle and each group of words starts a cycle later;
+3x3 layers spend eight cycles on every word anyway.
+
+Tested with the register in: `make check`, `check-tiles`, `check-regs`, `check-modes`, `check-reset`, the layers and
+tiles with random timing, the tiles with sleep, and the whole photo all pass. A bug planted in it (it takes a new word
+although the old one was not taken yet) gives 4,018 wrong bytes in the first layer. CI runs layers and tiles with it
+every night.
+
+Not measured: what it gains. That needs a timing run with a real MRAM macro or on the FPGA, which this container
+cannot do. On the Amazon F2 the MRAM is a block RAM with its own output register, so there the option probably
+changes little; it is meant for a chip.
+
 ## Changes to third-party code
 
 - Wally: none. Only the configuration differs from rv64gc: external window at 0x90000000 marked as uncached

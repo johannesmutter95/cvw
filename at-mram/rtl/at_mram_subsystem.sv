@@ -48,7 +48,11 @@
 
 module at_mram_subsystem #(
   parameter int unsigned PE_H = 4,   // N-EUREKA processing elements (rows, columns)
-  parameter int unsigned PE_W = 4
+  parameter int unsigned PE_W = 4,
+  // 1: a register between the MRAM's read data and everything that takes it (the weight port, both DMAs, and through
+  // the fast DMA the activation SRAM). The MRAM's read path then ends at a flip-flop instead of at the multipliers or
+  // at the SRAM's write port; every word arrives a cycle later. For a clock that the long path would not meet.
+  parameter bit          MRAM_REG = 1'b0
 ) (
   input  logic        clk_i,
   input  logic        rst_ni,
@@ -227,6 +231,29 @@ module at_mram_subsystem #(
     if (~rst_ni) dma_wr_q <= 1'b0;
     else         dma_wr_q <= d_wr_gnt;
 
+  // The optional register on the MRAM's read data (MRAM_REG). It takes a word whenever it is empty or its word is
+  // being taken, so it costs a cycle per word once and no throughput.
+  logic         raw_valid, raw_ready;
+  logic [255:0] raw_data;
+  if (MRAM_REG) begin : mram_reg
+    logic         valid_q;
+    logic [255:0] data_q;
+    assign raw_ready = ~valid_q | mr_ready;
+    assign mr_valid  = valid_q;
+    assign m_data    = data_q;
+    always_ff @(posedge clk_i or negedge rst_ni)
+      if (~rst_ni) begin
+        valid_q <= 1'b0; data_q <= '0;
+      end else if (raw_ready) begin
+        valid_q <= raw_valid;
+        if (raw_valid) data_q <= raw_data;
+      end
+  end else begin : no_mram_reg
+    assign raw_ready = mr_ready;
+    assign mr_valid  = raw_valid;
+    assign m_data    = raw_data;
+  end
+
   // ---------------- memories ----------------
   logic        cpu_t_gnt, mram_done, mram_err, lock_q;
   logic [63:0] cpu_t_rdata, mram_rdata;
@@ -244,8 +271,8 @@ module at_mram_subsystem #(
 
   mram_model #(.SIZE_BYTES(MRAM_BYTES)) i_mram (
     .clk_i, .rst_ni,
-    .rd_req_i(mr_req), .rd_gnt_o(mr_gnt), .rd_add_i(mr_add), .rd_valid_o(mr_valid),
-    .rd_data_o(m_data), .rd_ready_i(mr_ready),
+    .rd_req_i(mr_req), .rd_gnt_o(mr_gnt), .rd_add_i(mr_add), .rd_valid_o(raw_valid),
+    .rd_data_o(raw_data), .rd_ready_i(raw_ready),
     .prog_req_i(req_mram), .prog_we_i(we_q), .prog_add_i({10'b0, add_q[21:0]}), .prog_be_i(hwstrb_i),
     .prog_wdata_i(hwdata_i), .prog_done_o(mram_done), .prog_rdata_o(mram_rdata),
     .host_sel_i(host_sel_i & ~host_l2_i), .host_we_i, .host_add_i, .host_wdata_i,

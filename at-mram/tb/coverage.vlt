@@ -1,0 +1,9 @@
+`verilator_config
+// Line coverage (make coverage) is counted for our files and N-EUREKA only. Counting it in Wally as well makes the
+// simulation ten times slower and says nothing about this design.
+coverage_off -file "*/src/*"
+coverage_off -file "*/deps/hci/*"
+coverage_off -file "*/deps/hwpe-ctrl/*"
+coverage_off -file "*/deps/hwpe-stream/*"
+coverage_off -file "*/deps/tech_cells_generic/*"
+coverage_off -file "*/tb/*"

@@ -3,7 +3,7 @@
 `include "config.vh"
 import cvw::*;
 
-module tb_at_mram #(parameter int unsigned PE = 4);
+module tb_at_mram #(parameter int unsigned PE = 4, parameter bit MRAM_REG = 1'b0);
 `include "parameter-defs.vh"
 
   logic clk = 0, reset_ext = 1;
@@ -39,7 +39,7 @@ module tb_at_mram #(parameter int unsigned PE = 4);
     .SDCIn(1'b1), .SDCCmd(), .SDCCS(), .SDCCLK(), .PWMGPIO()
   );
 
-  at_mram_subsystem #(.PE_H(PE), .PE_W(PE)) sub (
+  at_mram_subsystem #(.PE_H(PE), .PE_W(PE), .MRAM_REG(MRAM_REG)) sub (
     .clk_i(clk), .rst_ni(HRESETn),               // never the gated clock
     .hsel_i(HSELEXT), .haddr_i(HADDR[31:0]), .hwdata_i(HWDATA), .hwstrb_i(HWSTRB), .hwrite_i(HWRITE),
     .htrans_i(HTRANS), .hready_i(HREADY), .hrdata_o(HRDATAEXT), .hreadyout_o(HREADYEXT),

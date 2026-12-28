@@ -11,7 +11,9 @@ CROSS     ?= riscv64-unknown-elf-
 PE ?= 4
 # COV=1: a build that counts which lines of the hardware description run (see 'make coverage'); own build directory
 COV ?=
-B := build/pe$(PE)$(if $(FPGA),_fpga)$(if $(COV),_cov)
+# MRAM_REG=1: with the register on the MRAM's read data (rtl/at_mram_subsystem.sv); own build directory
+MRAM_REG ?=
+B := build/pe$(PE)$(if $(FPGA),_fpga)$(if $(COV),_cov)$(if $(MRAM_REG),_reg)
 H ?= 8
 W ?= 8
 KIN ?= 64
@@ -41,7 +43,7 @@ STACK := $(if $(FPGA),0x80020000,0x80100000)
 
 NOWARN := -Wno-fatal -Wno-lint -Wno-style -Wno-MULTIDRIVEN -Wno-UNOPTFLAT -Wno-LATCH -Wno-COMBDLY -Wno-TIMESCALEMOD -Wno-ENUMVALUE -Wno-BLKANDNBLK
 CC_RV   = $(CROSS)gcc -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany -O2 -Wall -Wno-unused-function -ffreestanding -nostdlib
-VFLAGS := $(if $(FPGA),-DAT_MRAM_FPGA) $(if $(COV),--coverage-line $(ROOT)/tb/coverage.vlt) --binary --timing --assert -j 0 --top-module tb_at_mram -GPE=$(PE) -DSYNTHESIS --bbox-unsup \
+VFLAGS := $(if $(FPGA),-DAT_MRAM_FPGA) $(if $(COV),--coverage-line $(ROOT)/tb/coverage.vlt) --binary --timing --assert -j 0 --top-module tb_at_mram -GPE=$(PE) $(if $(MRAM_REG),-GMRAM_REG=1) -DSYNTHESIS --bbox-unsup \
   $(NOWARN) \
   --MAKEFLAGS OPT_FAST=-O2 -Mdir $(B)/obj $(ROOT)/tb/dpi.cpp
 
@@ -86,7 +88,7 @@ NET ?= small
 #                     With the default settings the accelerator's cycle counts are also compared with results/check_cycles.txt,
 #                     because a change that only makes the design slower leaves every output byte right. After a change
 #                     that is meant to alter the speed, copy build/pe4/cycles.txt over that file.
-CYCLES_FIXED := $(if $(JITTER)$(SLEEP)$(AHEAD)$(FPGA)$(filter-out 4,$(PE))$(filter-out 1,$(EARLY)),,yes)
+CYCLES_FIXED := $(if $(JITTER)$(SLEEP)$(AHEAD)$(FPGA)$(MRAM_REG)$(filter-out 4,$(PE))$(filter-out 1,$(EARLY)),,yes)
 check:
 	@rm -f $(B)/cycles.txt
 	@set -e; for a in "" "H=7 W=5 KIN=40 KOUT=24 SEED=3" "KERNEL=3 PAD=1 KIN=32 KOUT=32" "KERNEL=3dw PAD=1 KIN=32 KOUT=32" \
