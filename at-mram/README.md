@@ -46,6 +46,9 @@ Wally's own tool chain and `setup.sh` are not needed.
     make check-modes               # N-EUREKA modes MobileNet-V2 never uses: unscaled sums, shift per channel, preloaded sums
     make check-same                # with their options off, our N-EUREKA patches must not show: cycle by cycle against a build without them
     make prove                     # proofs for the arbiter of the activation memory (pip install yowasp-yosys z3-solver)
+    make check-model               # the cycle model against 422 simulated layers
+    model/cycles.py --kernel 3 --height 14 --width 14 --kin 96 --kout 96   # cycles of a layer without simulating it
+    make coverage                  # which lines of rtl/ no test reaches (a quarter of an hour)
     make check JITTER=1            # the same checks with random memory timing, see "Tests of the tests"
     make run                       # 8x8 pixels, 64 -> 64 channels
     make run H=7 W=5 KIN=40 KOUT=24 SEED=3
@@ -951,6 +954,46 @@ cycles, without the DMAs' forced slots rule 4 for port 0.
 Not proven: the content of the memory (the proof leaves the storage out; `make check-tcdm` compares it with a byte
 array), and the owner of the MRAM's read port, which is part of `at_mram_subsystem.sv` and only checked in
 simulation.
+
+## Cycle model
+
+`model/cycles.py` works out how many cycles the accelerator is busy with a layer from the layer's shape alone, for the
+4x4 array and each of the three weight sources:
+
+    $ model/cycles.py --kernel 3 --height 14 --width 14 --kin 96 --kout 96
+      weights from MRAM, prefetch:          45494 cycles
+      weights from MRAM, no prefetch:       51363 cycles
+      weights from SRAM port:               46921 cycles
+
+It walks the same three loops as N-EUREKA (groups of 32 output channels, patches of 4x4 pixels, groups of 32 input
+channels) and counts what each pass has to move: rows and columns of the patch, weight words, channels. What each of
+these costs in cycles is not derived from the hardware description but fitted to simulations: 422 layers of random
+shape (`scripts/random_layers.py --plain --record`, kept in `results/cycle_data.txt`), costs in
+`results/cycle_model.json`. So it is a description of what the hardware does, not an explanation.
+
+How good it is, fitted on 295 of the layers and tested on the other 127, which the fit has not seen:
+
+| weight source | jobs of 1,000 cycles or more: half within, nine of ten within, worst | shorter jobs: half, nine of ten, worst |
+|---|---|---|
+| SRAM port          | 0.01%, 0.2%, 0.7% | 0.04%, 0.5%, 2.3% |
+| MRAM, no prefetch  | 0.5%, 2.1%, 19%   | 1.7%, 4.7%, 11%   |
+| MRAM, prefetch     | 0.5%, 2.0%, 4.6%  | 2.5%, 7.1%, 31%   |
+
+All cycles of the 127 test layers together are off by 0.1%. The six fixed layers of `make check`, which are not among
+the 422, come out within 2.4% (1,161 for 1,147, 1,439 for 1,442, 5,504 for 5,526 cycles with prefetch).
+
+With the weights in the SRAM the model is nearly exact, and for 3x3 layers the fitted costs are whole numbers one can
+read: 55 cycles per input group plus 8 per output channel (one per bit of the weights), and per patch 15 cycles plus
+4 per row, 1 per column and one per 4 and per 8 output channels for scaling and writing out. With the weights in the
+MRAM the model is less sharp, most of all for groups of fewer than about 16 output channels: there the sums are done
+before the next inputs are loaded and before the read-ahead has the next weights, and which of the three sets the
+time changes from pass to pass. The model has no notion of that race, only terms that bend with the channel count.
+
+What it is for: the cost of a layer or a network before anything is simulated, and a second opinion when a change
+moves cycle counts. What it is not: it knows the default options only (stream order, early loading, read-ahead 8,
+4x4), and not the photo program's flow, which keeps data in the SRAM between layers. `make check-model` (in CI)
+compares it with the recorded layers. `make run QUICK=1` runs only the three plain jobs of a layer, without the
+experiments; the recording uses it.
 
 ## Changes to third-party code
 

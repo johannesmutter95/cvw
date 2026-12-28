@@ -306,6 +306,9 @@ int main(void) {
   fail += experiment("weights from MRAM, prefetch", M_WEIGHT, FROM_MRAM | PREFETCH, reads);
   fail += experiment("weights from MRAM, no prefetch", M_WEIGHT, FROM_MRAM, reads);
   fail += experiment("weights from shared SRAM port", A_WTCDM, FROM_TCDM, 0);
+#ifdef QUICK
+  return fail;
+#endif
   fail += experiment_dma(0, reads);
   fail += experiment_dma(1, reads);
   fail += experiment_cpu(reads);

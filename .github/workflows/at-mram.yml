@@ -76,9 +76,10 @@ jobs:
       working-directory: at-mram
       run: |
         export PATH="$HOME/verilator/bin:$PATH"
-        pip install --quiet yowasp-yosys z3-solver
+        python3 -m pip install --break-system-packages --quiet yowasp-yosys z3-solver
         make prove                    # the arbiter of the activation memory, for all sequences of requests
         make check                    # every output byte, and the accelerator's cycle counts
+        make check-model              # the cycle model against the recorded layers
         make check-tiles              # the second-level memory and its DMA
         make check-tcdm               # the activation memory alone: promised slots, random accesses
         make check-regs               # registers: reset values, read back, writes while a copy runs
@@ -99,6 +100,17 @@ jobs:
         make check-photo SLEEP=1
         make check-same               # N-EUREKA with and without our option patches, cycle by cycle
         make check-random COUNT=100 RJITTER=1 RSEED="$(date +%j)"   # other layers every night; the log names the seed
+        make coverage                 # lines of rtl/ that no test reaches, against results/coverage.txt
+
+    - name: Keep the coverage report
+      if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: at-mram-coverage
+        path: |
+          at-mram/build/pe4_cov/report.txt
+          at-mram/build/pe4_cov/annotated
+        if-no-files-found: ignore
 
     - name: Keep the build log if something failed
       if: failure()

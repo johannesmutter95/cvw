@@ -9,7 +9,9 @@ export WALLY ?= $(abspath $(ROOT)/..)
 VERILATOR ?= verilator
 CROSS     ?= riscv64-unknown-elf-
 PE ?= 4
-B := build/pe$(PE)$(if $(FPGA),_fpga)
+# COV=1: a build that counts which lines of the hardware description run (see 'make coverage'); own build directory
+COV ?=
+B := build/pe$(PE)$(if $(FPGA),_fpga)$(if $(COV),_cov)
 H ?= 8
 W ?= 8
 KIN ?= 64
@@ -20,6 +22,8 @@ PAD ?= 0
 STRIDE ?= 1
 LAYOUT ?= stream
 CPU_REF ?= 0
+# QUICK=1: only the three plain runs of the layer, without the experiments (for collecting cycle counts)
+QUICK ?=
 #   AHEAD=0     MRAM words the weight port reads ahead (0 to 16; 8 without this option); 0 switches it off.
 #               Applies to make run and make mobilenet FLOW=fused.
 AHEAD ?=
@@ -29,7 +33,7 @@ SIGNED ?= 0
 #   EARLY=0     switches off early input loading: with prefetch, the accelerator otherwise loads the next inputs already
 #               while it scales and writes out results. Applies to make run, make net and make mobilenet FLOW=fused.
 EARLY ?= 1
-ADEF := $(if $(AHEAD),-DAHEAD=$(AHEAD)) $(if $(filter 1,$(EARLY)),-DEARLY_LOAD) $(if $(JITTER),-DRANDOM_TIMING)
+ADEF := $(if $(AHEAD),-DAHEAD=$(AHEAD)) $(if $(filter 1,$(EARLY)),-DEARLY_LOAD) $(if $(JITTER),-DRANDOM_TIMING) $(if $(QUICK),-DQUICK)
 
 #   FPGA=1      the 128 KiB program RAM of rtl/fpga_top.sv instead of 1 MiB (enough for tiles and mobilenet)
 FPGA ?=
@@ -37,7 +41,7 @@ STACK := $(if $(FPGA),0x80020000,0x80100000)
 
 NOWARN := -Wno-fatal -Wno-lint -Wno-style -Wno-MULTIDRIVEN -Wno-UNOPTFLAT -Wno-LATCH -Wno-COMBDLY -Wno-TIMESCALEMOD -Wno-ENUMVALUE -Wno-BLKANDNBLK
 CC_RV   = $(CROSS)gcc -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany -O2 -Wall -Wno-unused-function -ffreestanding -nostdlib
-VFLAGS := $(if $(FPGA),-DAT_MRAM_FPGA) --binary --timing --assert -j 0 --top-module tb_at_mram -GPE=$(PE) -DSYNTHESIS --bbox-unsup \
+VFLAGS := $(if $(FPGA),-DAT_MRAM_FPGA) $(if $(COV),--coverage-line $(ROOT)/tb/coverage.vlt) --binary --timing --assert -j 0 --top-module tb_at_mram -GPE=$(PE) -DSYNTHESIS --bbox-unsup \
   $(NOWARN) \
   --MAKEFLAGS OPT_FAST=-O2 -Mdir $(B)/obj $(ROOT)/tb/dpi.cpp
 
@@ -48,7 +52,7 @@ JITTER ?=
 #   SLEEP=1     Wally's clock stands still while Wally waits in wfi for the accelerator (README, "Sleep")
 SLEEP ?=
 SIMARGS ?=
-SIM := $(if $(JITTER),+jitter=$(JITTER)) $(if $(SLEEP),+sleep) $(SIMARGS)
+SIM := $(if $(JITTER),+jitter=$(JITTER)) $(if $(SLEEP),+sleep) $(if $(COV),+verilator+coverage+file+$(B)/cov_$$$$.dat) $(SIMARGS)
 #   PE=6        6x6 processing elements as in Siracusa instead of 4x4 (any target)
 #   make net    build and run a network   (NET=small|bottleneck, SEED=, SIZE=,
 #               VARIANTS=bit mask of the weight placements to run, see sw/network.c)
@@ -75,7 +79,7 @@ M = $(B)/mobilenet_$(FLOW)_$(basename $(notdir $(IMAGE)))_$(WEIGHTS)_$(DMA_WAYS)
 NET ?= small
 
 
-.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-tcdm check-regs check-reset check-modes check-same check-random prove check-photo FORCE
+.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-tcdm check-regs check-reset check-modes check-same check-random check-model prove coverage check-photo FORCE
 #   make check        the short regression that runs on every push (.github/workflows/at-mram.yml): one layer of every
 #                     kind, each with weights from MRAM and from SRAM, every output byte compared. About a minute after the build.
 #   make check-photo  the nightly one: the trained MobileNet-V2 on one photo (scripts/fetch_model.sh fetches model and photo)
@@ -165,6 +169,19 @@ prove:
 	cd formal && $(SBY) -f -d ../$(B)/prove tcdm.sby prove > ../$(B)/prove.log 2>&1 || { grep -e "failed assertion" -e DONE ../$(B)/prove.log; exit 1; }
 	cd formal && $(SBY) -f -d ../$(B)/cover tcdm.sby cover > ../$(B)/cover.log 2>&1 || { grep -e "unreached" -e DONE ../$(B)/cover.log; exit 1; }
 	@grep -h "DONE" $(B)/prove.log $(B)/cover.log
+#   make check-model  the cycle model (model/cycles.py) against the 422 simulated layers in results/cycle_data.txt. A second.
+#                     After a change that alters the accelerator's timing: scripts/random_layers.py --plain --count 400
+#                     --record results/cycle_data.txt (into an empty file, an hour), then model/cycles.py --fit.
+check-model:
+	model/cycles.py --check results/cycle_data.txt --tolerance 20
+#   make coverage     line coverage: the short regression in a build that counts which lines run (COV=1), then a report
+#                     of the lines of rtl/ that no test reaches, compared with results/coverage.txt. Quarter of an hour.
+C := build/pe$(PE)_cov
+coverage:
+	rm -f $(C)/cov_*.dat
+	$(MAKE) --no-print-directory COV=1 check check-tiles check-regs check-modes check-reset > $(C).log 2>&1 || { tail -20 $(C).log; exit 1; }
+	verilator_coverage --annotate $(C)/annotated --annotate-min 1 --write $(C)/all.dat $(C)/cov_*.dat > /dev/null
+	scripts/coverage_report.py $(C)/annotated results/coverage.txt > $(C)/report.txt; s=$$?; cat $(C)/report.txt; exit $$s
 #   make check-random  layers of random shape and options (scripts/random_layers.py): COUNT= layers from RSEED=,
 #                     RJITTER=1 gives each of them random memory timing as well. About 15 seconds a layer.
 COUNT ?= 20
@@ -227,7 +244,7 @@ $(S)/Vcl_at_mram: rtl/*.sv aws/design/* aws/sim/* aws/host/run_f2.c config/confi
 deps:
 	scripts/fetch_deps.sh
 
-$(B)/obj/Vtb_at_mram: rtl/*.sv tb/*.sv tb/dpi.cpp config/config.vh scripts/filelist.sh patches/*.patch
+$(B)/obj/Vtb_at_mram: rtl/*.sv tb/*.sv $(if $(COV),tb/coverage.vlt) tb/dpi.cpp config/config.vh scripts/filelist.sh patches/*.patch
 	mkdir -p $(B)
 	scripts/filelist.sh > $(B)/files.f
 	$(VERILATOR) $(VFLAGS) -f $(B)/files.f > $(B)/verilator.log 2>&1 || (grep -A6 -m20 Error $(B)/verilator.log; false)

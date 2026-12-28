@@ -10,6 +10,7 @@ the patch size. Every draw is one `make run`, which compares every output byte w
   scripts/random_layers.py --count 40            # 40 layers from seed 1
   scripts/random_layers.py --seed 7 --count 100 --pe 6
   scripts/random_layers.py --jitter              # each layer also gets random memory timing
+  scripts/random_layers.py --plain --record f    # shapes only, and write the cycle counts to f (for model/cycles.py)
 
 A failing layer is printed as the `make run ...` line that repeats it. Exit status 1 if any layer failed.
 """
@@ -65,11 +66,16 @@ def main():
     ap.add_argument("--pe", type=int, default=4, choices=[4, 6])
     ap.add_argument("--jitter", action="store_true", help="random memory timing as well, a new seed for every layer")
     ap.add_argument("--list", action="store_true", help="only print the layers")
+    ap.add_argument("--plain", action="store_true", help="shapes only: default layout, read-ahead and early loading")
+    ap.add_argument("--record", metavar="FILE", help="append each layer and its accelerator cycles (data for model/cycles.py)")
     a = ap.parse_args()
     rng = random.Random(a.seed)
     failed = []
     for n in range(a.count):
         v = draw(rng, a.pe)
+        if a.plain:
+            v.update(LAYOUT="stream", EARLY=1, QUICK=1)
+            v.pop("AHEAD", None)
         if a.jitter:
             v["JITTER"] = rng.randint(1, 10**6)
         line = f"make run PE={a.pe} " + " ".join(f"{k}={x}" for k, x in v.items())
@@ -79,6 +85,11 @@ def main():
         r = subprocess.run(line.split(), cwd=ROOT, capture_output=True, text=True)
         ok = r.returncode == 0
         print(f"{n + 1:3d} {'ok  ' if ok else 'FAIL'} {line}", flush=True)
+        if ok and a.record:                        # the three counts: MRAM with prefetch, MRAM without, SRAM port
+            log = (ROOT / f"build/pe{a.pe}/run.log").read_text().splitlines()
+            counts = [l.split()[-1] for l in log if "accelerator cycles" in l]
+            with open(a.record, "a") as f:
+                f.write(f"PE={a.pe} " + " ".join(f"{k}={x}" for k, x in v.items()) + " : " + " ".join(counts) + "\n")
         if not ok:
             failed.append(line)
             tail = [l for l in (r.stdout + r.stderr).splitlines() if l.strip()][-12:]
