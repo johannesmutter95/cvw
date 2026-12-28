@@ -24,6 +24,8 @@ extern "C" int fpga_mgmt_init(void) {
   context.randReset(2);                      // memories and registers start with random values
   if (getenv("SEED")) seed = atoi(getenv("SEED"));
   context.randSeed(seed);
+  static const char *none[] = {"cl_at_mram"};  // the memories ask for their random-timing option; none is given here
+  context.commandArgs(1, none);
   top = new Vcl_at_mram(&context);
   top->rst_main_n = 0;
   top->clk_main_a0 = 0;
