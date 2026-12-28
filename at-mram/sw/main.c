@@ -172,6 +172,14 @@ static int experiment_errors(void) {
   ERR_INFO = 0;
   if (error_irqs != 1) { kv("  interrupts for one error: ", error_irqs); e++; }
   e += expect_error("CPU read with the error interrupt on", 2, sram);
+  // The queued DMA: a copy from the MRAM on its second channel, which has no MRAM port. It must be reported and not
+  // taken, or the channel waits for the MRAM for ever: the channel's next transfer must still finish.
+  uint32_t finished = (uint32_t)(L2DMA_DONE >> 32);
+  L2DMA_ADDR = (uint64_t)0x100 << 32 | 0x40; L2DMA_ROW = 8; L2DMA_GO = (uint64_t)(1 << 2 | 0) << 32 | 1;
+  e += expect_error("MRAM copy on the queued DMA's second channel", 3, 0x40);
+  L2DMA_ADDR = (uint64_t)A_OUT << 32 | 0x40; L2DMA_ROW = 8; L2DMA_GO = (uint64_t)(1 << 2 | 2) << 32 | 1;   // 8 bytes to L2
+  for (int i = 0; i < 2000 && (uint32_t)(L2DMA_DONE >> 32) == finished; i++);
+  if ((uint32_t)(L2DMA_DONE >> 32) != finished + 1) { puts_("  the queued DMA is stuck after a refused transfer\n"); e++; }
   // the accelerator: a job whose weights lie behind the MRAM. (Its addresses in the activation SRAM may wrap around.)
   run_layer(&layer, 4 * 1024 * 1024, FROM_MRAM | PREFETCH | (L_SIGNED ? SIGNED_W : 0));
   uint64_t n = ERRORS, info = ERR_INFO;

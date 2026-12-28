@@ -1026,6 +1026,30 @@ Not measured: what it gains. That needs a timing run with a real MRAM macro or o
 cannot do. On the Amazon F2 the MRAM is a block RAM with its own output register, so there the option probably
 changes little; it is meant for a chip.
 
+## Line coverage
+
+`make coverage` runs the short regression (layers, tiles, registers, modes, one reset) in a build that counts which
+lines of the hardware description run (`COV=1`, Verilator's line coverage, limited to `rtl/` and N-EUREKA by
+`tb/coverage.vlt`; with Wally counted too the simulation is ten times slower). `scripts/coverage_report.py` then lists
+every line of `rtl/` that no test reached and compares the list with `results/coverage.txt`. A line that is not
+reached and not in that file fails the run, so new hardware needs a test that runs it or a deliberate entry there.
+It runs every night and keeps the report and the annotated sources. Here it takes about 40 minutes.
+
+State: every counted line of our six files is reached, and `results/coverage.txt` is empty. Of N-EUREKA, 87%
+of the counted lines are reached; the rest are the 16-bit and shift-only output modes, the test wrapper of the input
+buffer and the wait state of the loop counter, none of which this design uses.
+
+**What it found.** The first report had one line of ours unreached: the one that records an error of the queued
+DMA. No test had ever raised that error. The test written for it (in `sw/main.c`, wrong addresses) pushes a copy from
+the MRAM onto the DMA's second channel, which has no MRAM port. The error was reported as it should be, but the
+transfer was queued all the same and waited for the MRAM for ever: the channel was dead until the next reset. Now a
+refused transfer is reported and not taken, and the same holds for a push into a full queue (that second case is
+changed by reading only; no test fills the queue). Cycle counts are unchanged.
+
+A caution about the number: Verilator counts blocks of statements and branches, not every line and not every
+condition inside an expression. "Reached" says a block ran, not that its result was checked; `scripts/mutation.py`
+is the test for that.
+
 ## Changes to third-party code
 
 - Wally: none. Only the configuration differs from rv64gc: external window at 0x90000000 marked as uncached

@@ -181,8 +181,8 @@ check-model:
 C := build/pe$(PE)_cov
 coverage:
 	rm -f $(C)/cov_*.dat
-	$(MAKE) --no-print-directory COV=1 check check-tiles check-regs check-modes check-reset > $(C).log 2>&1 || { tail -20 $(C).log; exit 1; }
-	verilator_coverage --annotate $(C)/annotated --annotate-min 1 --write $(C)/all.dat $(C)/cov_*.dat > /dev/null
+	$(MAKE) --no-print-directory COV=1 check check-tiles check-regs check-modes check-reset RESETS=3700 > $(C).log 2>&1 || { tail -20 $(C).log; exit 1; }
+	verilator_coverage --annotate $(C)/annotated --annotate-all --annotate-min 1 --write $(C)/all.dat $(C)/cov_*.dat > /dev/null
 	scripts/coverage_report.py $(C)/annotated results/coverage.txt > $(C)/report.txt; s=$$?; cat $(C)/report.txt; exit $$s
 #   make check-random  layers of random shape and options (scripts/random_layers.py): COUNT= layers from RSEED=,
 #                     RJITTER=1 gives each of them random memory timing as well. About 15 seconds a layer.
