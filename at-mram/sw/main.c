@@ -208,7 +208,10 @@ static int experiment_abort(uint32_t expect_reads) {
     for (volatile int i = 0; i < 50; i++);
     uint64_t later = BUSY_CYCLES;
     if (later - at > 4) { puts_("  still busy after the soft clear at "); putu(stop); kv(", cycles ", later - at); e++; }
-    if (done) { kv("  a job given up reported itself done, stop at ", stop); e++; }
+    if (done) {                                  // a short job can also finish between the CPU's look and its clear:
+      if (check()) { kv("  a job given up reported itself done, stop at ", stop); e++; }   // then its output is whole
+      else stopped--;
+    }
     uint32_t changed = differs(TCDM + A_IN, l_input, sizeof(l_input)) + differs(TCDM + A_SCALE, l_scale, sizeof(l_scale)) +
                        differs(TCDM + A_BIAS, l_bias, sizeof(l_bias)) + differs(TCDM + A_WTCDM, l_weight, sizeof(l_weight));
     if (changed) { puts_("  a job given up at "); putu(stop); kv(" changed its own inputs, words ", changed); e++; }

@@ -75,7 +75,7 @@ M = $(B)/mobilenet_$(FLOW)_$(basename $(notdir $(IMAGE)))_$(WEIGHTS)_$(DMA_WAYS)
 NET ?= small
 
 
-.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-tcdm check-regs check-reset check-modes check-same check-random check-photo FORCE
+.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-tcdm check-regs check-reset check-modes check-same check-random prove check-photo FORCE
 #   make check        the short regression that runs on every push (.github/workflows/at-mram.yml): one layer of every
 #                     kind, each with weights from MRAM and from SRAM, every output byte compared. About a minute after the build.
 #   make check-photo  the nightly one: the trained MobileNet-V2 on one photo (scripts/fetch_model.sh fetches model and photo)
@@ -157,6 +157,14 @@ check-same: $(REF)/ext/neureka/rtl/neureka_top.sv
 	  echo "layer $$n: $$(wc -l < $(B)/ports.txt) cycles compared, all alike"; \
 	done
 	@echo "at-mram check-same: with the options off the patched accelerator behaves like the one without the patches"
+#   make prove        proofs for the arbiter of the activation memory (formal/tcdm.sby): one port per bank, the promised
+#                     slots, and the longest wait of every port, for all sequences of requests. Half a minute.
+#                     Needs: pip install yowasp-yosys z3-solver
+SBY ?= yowasp-sby --yosys yowasp-yosys --smtbmc yowasp-yosys-smtbmc
+prove:
+	cd formal && $(SBY) -f -d ../$(B)/prove tcdm.sby prove > ../$(B)/prove.log 2>&1 || { grep -e "failed assertion" -e DONE ../$(B)/prove.log; exit 1; }
+	cd formal && $(SBY) -f -d ../$(B)/cover tcdm.sby cover > ../$(B)/cover.log 2>&1 || { grep -e "unreached" -e DONE ../$(B)/cover.log; exit 1; }
+	@grep -h "DONE" $(B)/prove.log $(B)/cover.log
 #   make check-random  layers of random shape and options (scripts/random_layers.py): COUNT= layers from RSEED=,
 #                     RJITTER=1 gives each of them random memory timing as well. About 15 seconds a layer.
 COUNT ?= 20

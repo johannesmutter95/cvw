@@ -76,6 +76,8 @@ jobs:
       working-directory: at-mram
       run: |
         export PATH="$HOME/verilator/bin:$PATH"
+        pip install --quiet yowasp-yosys z3-solver
+        make prove                    # the arbiter of the activation memory, for all sequences of requests
         make check                    # every output byte, and the accelerator's cycle counts
         make check-tiles              # the second-level memory and its DMA
         make check-tcdm               # the activation memory alone: promised slots, random accesses

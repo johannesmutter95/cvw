@@ -51,6 +51,26 @@ module tcdm_checks #(
   // An access beyond the end of the memory wraps around. The subsystem counts those in its ERRORS register, and the
   // test programs fail if it is not 0 at the end, so there is no rule for them here.
 
+  // What the proofs of the arbiter (make prove) assume about the three ports that are not the accelerator's: the CPU
+  // does not ask again in the cycle after a grant, a DMA port that was granted a word moves on to another pair of
+  // banks, and a DMA port that was refused asks again for the same word. Here the real CPU and DMAs are held to it.
+  logic             cpu_gnt_q;
+  logic [1:0]       dma_gnt_q, dma_open_q;
+  logic [1:0][31:0] dma_add_q;
+  always_ff @(posedge clk_i) begin
+    cpu_gnt_q <= cpu_gnt_o; dma_gnt_q <= dma_gnt_o; dma_open_q <= dma_req_i & ~dma_gnt_o; dma_add_q <= dma_add_i;
+  end
+  a_cpu_pause: assert property (@(posedge clk_i) disable iff (~rst_ni | ~armed) !(cpu_gnt_q && cpu_req_i))
+    else $fatal(1, "[check] activation memory: the CPU asks again right after a grant, which the proofs exclude");
+  for (genvar d = 0; d < 2; d++) begin : dma_rules
+    a_dma_moves: assert property (@(posedge clk_i) disable iff (~rst_ni | ~armed)
+        !(dma_gnt_q[d] && dma_req_i[d] && dma_add_i[d][5:3] == dma_add_q[d][5:3]))
+      else $fatal(1, "[check] activation memory: DMA port %0d asks for the same banks right after a grant", d);
+    a_dma_stays: assert property (@(posedge clk_i) disable iff (~rst_ni | ~armed)
+        !dma_open_q[d] || (dma_req_i[d] && dma_add_i[d] == dma_add_q[d]))
+      else $fatal(1, "[check] activation memory: DMA port %0d was refused and did not ask again for the same word", d);
+  end
+
   // the CPU's promise, and nobody starves
   a_cpu_promise: assert property (@(posedge clk_i) disable iff (~rst_ni | ~armed) wait_q <= 8'(CPU_MAX_WAIT))
     else $fatal(1, "[check] activation memory: the CPU waited more than %0d cycles", CPU_MAX_WAIT);

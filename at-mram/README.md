@@ -45,6 +45,7 @@ Wally's own tool chain and `setup.sh` are not needed.
     make check-reset               # a reset in the middle of a job, six times; the program must pass afterwards
     make check-modes               # N-EUREKA modes MobileNet-V2 never uses: unscaled sums, shift per channel, preloaded sums
     make check-same                # with their options off, our N-EUREKA patches must not show: cycle by cycle against a build without them
+    make prove                     # proofs for the arbiter of the activation memory (pip install yowasp-yosys z3-solver)
     make check JITTER=1            # the same checks with random memory timing, see "Tests of the tests"
     make run                       # 8x8 pixels, 64 -> 64 channels
     make run H=7 W=5 KIN=40 KOUT=24 SEED=3
@@ -917,6 +918,39 @@ clears in the middle of a job: 212,418 cycles compared, all alike. The other pat
 tied test pin, the FPGA variants of gates and latches) are in both builds, because the subsystem does not fit
 N-EUREKA without the first; this check says nothing about them. It is a comparison of runs, not a proof for all
 inputs. It runs every night.
+
+## Proofs for the arbiter of the activation memory
+
+Simulation shows that the rules hold in the runs that were simulated. `make prove` (`formal/tcdm.sby`, SymbiYosys
+with z3, 15 seconds) shows for the arbiter in `rtl/tcdm.sv` that they hold for every sequence of requests on its
+four ports, by induction. The rules are written at the end of `tcdm.sv`:
+
+1. a bank serves one port per cycle;
+2. a grant needs a request;
+3. the CPU is granted at the latest after 8 refused cycles;
+4. nobody waits for ever: the accelerator at most 4 cycles, DMA port 0 at most 9, DMA port 1 at most 11. With one
+   cycle less in any of the three the proof fails, so these are the true maxima.
+
+The prover is allowed to do anything on the accelerator's port. For the other three ports it is told what a sensible
+master does: the CPU does not ask again in the cycle after a grant, a DMA port that was granted a word moves on to
+another pair of banks, and a DMA port that was refused asks again for the same word. `tb/checks.sv` now holds the
+real CPU and the real DMAs to these three rules in every simulation, so the proof and the simulation meet.
+
+**What it found.** Without the last two rules the accelerator can be kept waiting for ever, which is as it should
+be (a master that changes its mind every cycle is not a master). But with them, rule 4 still failed for DMA port 1:
+port 0 and the CPU can take turns on its banks, port 0 in one cycle and the CPU in the next, and port 1 never gets
+in, although its promised slot is due. The promise only held the accelerator back, not the other two. Our DMAs
+cannot do this (the fast DMA comes back to the same banks only every eighth word), so no simulation was affected,
+and none could have found it. The arbiter now lets port 1 go before port 0 once port 1 has waited its limit (one
+term, `dma_yield`). Cycle counts of `make check`, the tiles and the whole photo are unchanged.
+
+Four bugs planted in a copy of the arbiter each make the proof fail at the rule they break: without `dma_yield` rule
+4 for port 1, without the CPU's forced slot rule 3, without the order between the DMA ports rule 1 after two
+cycles, without the DMAs' forced slots rule 4 for port 0.
+
+Not proven: the content of the memory (the proof leaves the storage out; `make check-tcdm` compares it with a byte
+array), and the owner of the MRAM's read port, which is part of `at_mram_subsystem.sv` and only checked in
+simulation.
 
 ## Changes to third-party code
 
