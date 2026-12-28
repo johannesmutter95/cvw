@@ -44,6 +44,7 @@ Wally's own tool chain and `setup.sh` are not needed.
     make check-regs                # the registers: values after reset, read back, writes while a copy runs
     make check-reset               # a reset in the middle of a job, six times; the program must pass afterwards
     make check-modes               # N-EUREKA modes MobileNet-V2 never uses: unscaled sums, shift per channel, preloaded sums
+    make check-same                # with their options off, our N-EUREKA patches must not show: cycle by cycle against a build without them
     make check JITTER=1            # the same checks with random memory timing, see "Tests of the tests"
     make run                       # 8x8 pixels, 64 -> 64 channels
     make run H=7 W=5 KIN=40 KOUT=24 SEED=3
@@ -900,6 +901,22 @@ It does not work out, for two reasons.
 And the result would no longer be bit for bit TensorFlow's, because the rounding and clipping between the two layers
 would be gone. Half a percent is not worth that, so the photo program is unchanged. The modes themselves are tested
 above and stay available.
+
+## With the options off, the patches do not show
+
+Two of our patches to N-EUREKA add options: signed weights (CONFIG0 bits 27 and 28) and early input loading (bit 29).
+A job that sets none of the bits must run exactly as if the patches were not there. `make check-same` shows that by
+comparison, not by reading the code: it builds a second simulation (`build/ref4`) from a copy of N-EUREKA in which
+both patches are taken out again, runs the same program in both, and compares everything the accelerator drives in
+every cycle in which it is busy or asks for something: busy, the two event lines, and on both memory ports requests,
+addresses, write enables and write data (`+ports=<file>` in the test bench writes the lines). What a port carries
+while it does not ask is left out; N-EUREKA leaves the previous values there, and they differ between the builds.
+
+Six layers (the layers of `make check` without the signed one), each with its ten or so jobs including the soft
+clears in the middle of a job: 212,418 cycles compared, all alike. The other patches (the weight port of its own, the
+tied test pin, the FPGA variants of gates and latches) are in both builds, because the subsystem does not fit
+N-EUREKA without the first; this check says nothing about them. It is a comparison of runs, not a proof for all
+inputs. It runs every night.
 
 ## Changes to third-party code
 

@@ -75,7 +75,7 @@ M = $(B)/mobilenet_$(FLOW)_$(basename $(notdir $(IMAGE)))_$(WEIGHTS)_$(DMA_WAYS)
 NET ?= small
 
 
-.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-tcdm check-regs check-reset check-modes check-random check-photo FORCE
+.PHONY: run net tiles mobilenet f2-image f2-sim deps clean check check-tiles check-tcdm check-regs check-reset check-modes check-same check-random check-photo FORCE
 #   make check        the short regression that runs on every push (.github/workflows/at-mram.yml): one layer of every
 #                     kind, each with weights from MRAM and from SRAM, every output byte compared. About a minute after the build.
 #   make check-photo  the nightly one: the trained MobileNet-V2 on one photo (scripts/fetch_model.sh fetches model and photo)
@@ -135,6 +135,28 @@ check-modes: $(B)/obj/Vtb_at_mram
 	  grep -e "^==" -e "wrong" $(B)/modes.log; \
 	done
 	@echo "at-mram check-modes: every mode matched"
+#   make check-same   our changes to N-EUREKA must not show while their option bits are off. Builds a second simulation
+#                     in which the two patches that add options (signed weights, early input loading) are taken out
+#                     again, runs layers without the options in both, and compares every output of the accelerator in
+#                     every cycle. About ten minutes for the second build.
+REF := build/ref$(PE)
+SAME ?= "" "H=7 W=5 KIN=40 KOUT=24 SEED=3" "KERNEL=3 PAD=1 KIN=32 KOUT=32" "KERNEL=3dw PAD=1 KIN=32 KOUT=32" \
+        "KERNEL=3 PAD=1 STRIDE=2 KIN=32 KOUT=32" "LAYOUT=vendor"
+$(REF)/ext/neureka/rtl/neureka_top.sv: patches/*.patch
+	mkdir -p $(REF)/ext/neureka
+	for d in hci hwpe-ctrl hwpe-stream tech_cells_generic; do ln -sfn $(EXT)/$$d $(REF)/ext/$$d; done
+	cp -rT $(EXT)/neureka $(REF)/ext/neureka
+	git -C $(REF)/ext/neureka apply -R $(ROOT)/patches/neureka-early-input-load.patch
+	git -C $(REF)/ext/neureka apply -R $(ROOT)/patches/neureka-signed-weights.patch
+	touch $@
+check-same: $(REF)/ext/neureka/rtl/neureka_top.sv
+	@set -e; n=0; for a in $(SAME); do n=$$((n+1)); \
+	  $(MAKE) --no-print-directory run $$a EARLY=0 SIGNED=0 SIMARGS="+ports=$(B)/ports.txt $(SIMARGS)" > $(B)/same.log 2>&1 || { tail -20 $(B)/same.log; exit 1; }; \
+	  $(MAKE) --no-print-directory run $$a EARLY=0 SIGNED=0 B=$(REF) EXT=$(ROOT)/$(REF)/ext SIMARGS="+ports=$(REF)/ports.txt $(SIMARGS)" > $(REF)/same.log 2>&1 || { tail -20 $(REF)/same.log; exit 1; }; \
+	  cmp $(B)/ports.txt $(REF)/ports.txt || { echo "at-mram check-same: layer $$n ($$a) differs, see $(B)/ports.txt and $(REF)/ports.txt"; exit 1; }; \
+	  echo "layer $$n: $$(wc -l < $(B)/ports.txt) cycles compared, all alike"; \
+	done
+	@echo "at-mram check-same: with the options off the patched accelerator behaves like the one without the patches"
 #   make check-random  layers of random shape and options (scripts/random_layers.py): COUNT= layers from RSEED=,
 #                     RJITTER=1 gives each of them random memory timing as well. About 15 seconds a layer.
 COUNT ?= 20

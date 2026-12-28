@@ -95,6 +95,7 @@ jobs:
         export PATH="$HOME/verilator/bin:$PATH"
         make check-photo
         make check-photo SLEEP=1
+        make check-same               # N-EUREKA with and without our option patches, cycle by cycle
         make check-random COUNT=100 RJITTER=1 RSEED="$(date +%j)"   # other layers every night; the log names the seed
 
     - name: Keep the build log if something failed

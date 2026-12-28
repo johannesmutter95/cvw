@@ -111,6 +111,27 @@ module tb_at_mram #(parameter int unsigned PE = 4);
     end
   end
 
+  // +ports=<file>: everything the accelerator drives, one line for every cycle in which it is busy or asks for
+  // something. Two builds that should behave alike can then be compared cycle by cycle (make check-same).
+  string ports_file;
+  int    ports_fd = 0;
+  initial if ($value$plusargs("ports=%s", ports_file)) ports_fd = $fopen(ports_file, "w");
+  // what a port carries while it does not ask is of no interest, and the data lines only count for a write
+  logic [8:0]       p_wen;
+  logic [8:0][3:0]  p_be;
+  logic [8:0][31:0] p_add, p_wdata, p_wadd;
+  always_comb for (int i = 0; i < 9; i++) begin
+    p_wen[i]   = sub.t_req[i] & sub.t_wen[i];
+    p_add[i]   = sub.t_req[i] ? sub.t_add[i] : '0;
+    p_be[i]    = sub.t_req[i] & ~sub.t_wen[i] ? sub.t_be[i] : '0;
+    p_wdata[i] = sub.t_req[i] & ~sub.t_wen[i] ? sub.t_wdata[i] : '0;
+    p_wadd[i]  = sub.w_req[i] ? sub.w_add[i] : '0;
+  end
+  always_ff @(posedge clk)
+    if (ports_fd != 0 && HRESETn && (sub.busy || (|sub.t_req) || (|sub.w_req) || (|sub.evt)))
+      $fwrite(ports_fd, "%0d %h %h %h %h %h %h %h %h %h %h %h\n", cycles, sub.busy, sub.evt, sub.t_req, p_wen, p_be,
+              p_add, p_wdata, sub.w_req, p_wadd, sub.w_ready, sub.w_wide);
+
   initial cycles = 0;
   always_ff @(posedge clk) begin
     cycles <= cycles + 1;
