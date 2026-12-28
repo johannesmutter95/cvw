@@ -1050,6 +1050,21 @@ A caution about the number: Verilator counts blocks of statements and branches, 
 condition inside an expression. "Reached" says a block ran, not that its result was checked; `scripts/mutation.py`
 is the test for that.
 
+## The state after all of it (28 December 2026)
+
+Run on the final sources, after the twelve steps above:
+
+- `scripts/mutation.py`, all 37 bugs: 36 noticed (27 by the layers, 5 by the register test, 1 by the mode test,
+  3 by the tiles), the one left is the guard that no run reaches. Two more were added afterwards: a
+  refused transfer of the queued DMA that is queued all the same (Q1, noticed by the layers), and the arbiter without
+  its `dma_yield` term (Y1). No simulation notices Y1, as expected: only `make prove` does.
+- 6x6 array: `check`, `check-tiles`, `check-regs`, `check-modes`, `check-reset`, `check JITTER=7`, the whole photo
+  (1,832,910 block cycles) and ten random layers pass.
+- `make f2-sim` (Amazon F2 version): the photo is classified correctly, 3,014,804 cycles, 48.2 ms at 62.5 MHz with
+  start-up and printing. It had not started any more since the random-timing test was added, because the memory
+  models look for a `+jitter` option and the F2 simulation never handed Verilator an option list. Nobody noticed,
+  because nothing ran it; it is in the nightly job now.
+
 ## Changes to third-party code
 
 - Wally: none. Only the configuration differs from rv64gc: external window at 0x90000000 marked as uncached
