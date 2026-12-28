@@ -536,8 +536,10 @@ an AWS account.
 
 - `aws/design/cl_at_mram.sv` fits Amazon's shell. The host uses one interface only: 32-bit registers over PCIe ("OCL",
   BAR0). `host_soc.sv` has the address map.
-- The design runs at 62.5 MHz, a quarter of Amazon's 250 MHz clock. `CLK_DIV=5` to `8` makes it slower if Vivado cannot meet
-  the timing. `host_bridge.sv` is the crossing between the two clocks.
+- The design is set to 125 MHz, half of Amazon's 250 MHz clock (`CLK_DIV=2`), and to signed weights. Both are a choice
+  made on 28 December 2026 for speed; before, it was 62.5 MHz and unsigned weights. **125 MHz is a target, not a result:**
+  no Vivado run has been made, and Wally on an FPGA usually runs well below that. If Vivado cannot meet the timing, a
+  larger divider makes the design slower: `CLK_DIV=3` is 83 MHz, `4` is 62.5 MHz, up to `8`. `host_bridge.sv` is the crossing between the two clocks.
 - While Wally is held in reset, the host writes weights and program into the MRAM and the photo into the second-level SRAM.
   Wally then starts from the MRAM: `sw/boot.S` copies the program to the program RAM and jumps to it. Wally's sources are
   unchanged. Its configuration maps the MRAM a second time at 0x91000000 as cacheable memory, because it does not fetch
@@ -569,7 +571,7 @@ cvw/at-mram/aws/make_cl.sh aws-fpga
 cd aws-fpga && source hdk_setup.sh
 export CL_DIR=$PWD/hdk/cl/developer_designs/cl_at_mram
 cd $CL_DIR/build/scripts
-./aws_build_dcp_from_cl.py -c cl_at_mram --no-encrypt      # several hours; CLK_DIV=5 in front for 50 MHz
+./aws_build_dcp_from_cl.py -c cl_at_mram --no-encrypt      # several hours; CLK_DIV=3 in front for 83 MHz, 4 for 62.5 MHz
 ```
 
 Look at the result before going on:
@@ -591,10 +593,11 @@ sudo fpga-load-local-image -S 0 -I agfi-...
 sudo ./run_f2 -m mram.bin -i l2.bin -e l2_expect.bin
 ```
 
-The last lines should be "answer: class ...", "0 of 524288 words differ from the reference" and "PASS". At 62.5 MHz one photo
-takes 44 ms (2,739,029 cycles), plus about 4 ms for start-up and printing. With `SIGNED=1` added to `make f2-image`
-it takes 39 ms (2,431,930 cycles); that changes a few weights of the network, see "Prepared job settings, and weights
-without the offset pass".
+The last lines should be "answer: class ...", "0 of 524288 words differ from the reference" and "PASS". In simulation one photo
+takes 21.7 ms at 125 MHz with signed weights (2,707,537 cycles, start-up and printing included). The same at 83 MHz
+would be 32.5 ms and at 62.5 MHz 43.3 ms; with unsigned weights (`SIGNED=0` for `make f2-image`) it is 3,014,804 cycles,
+48.2 ms at 62.5 MHz. Signed weights change a few weights of the network (840 instead of 844 of 1,000 photos right), see
+"Prepared job settings, and weights without the offset pass".
 
 **Checked in simulation**
 
@@ -1061,7 +1064,7 @@ Run on the final sources, after the twelve steps above:
 - 6x6 array: `check`, `check-tiles`, `check-regs`, `check-modes`, `check-reset`, `check JITTER=7`, the whole photo
   (1,832,910 block cycles) and ten random layers pass.
 - `make f2-sim` (Amazon F2 version): the photo is classified correctly, 3,014,804 cycles, 48.2 ms at 62.5 MHz with
-  start-up and printing. It had not started any more since the random-timing test was added, because the memory
+  start-up and printing (since then set to signed weights and 125 MHz: 2,707,537 cycles, 21.7 ms). It had not started any more since the random-timing test was added, because the memory
   models look for a `+jitter` option and the F2 simulation never handed Verilator an option list. Nobody noticed,
   because nothing ran it; it is in the nightly job now.
 

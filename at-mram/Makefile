@@ -213,7 +213,10 @@ mobilenet: $(B)/obj/Vtb_at_mram
 #   make f2-image  the three files for aws/host/run_f2 (IMAGE=, MODEL=, WEIGHTS=, DMA_WAYS= as for mobilenet)
 #   make f2-sim    simulates the Amazon version: run_f2 loads the files, runs the network and checks the result, all over
 #                  Amazon's register interface (AWS= directory of aws-fpga, CLK_DIV=)
-CLK_DIV ?= 4
+#                  The F2 version uses signed weights (SIGNED=0 switches back) and 125 MHz: Amazon's 250 MHz clock
+#                  divided by CLK_DIV=2. Whether the design meets 125 MHz only the Vivado run shows; 3 = 83 MHz, 4 = 62.5 MHz.
+CLK_DIV ?= 2
+f2-image f2-sim: SIGNED = 1
 AWS ?=
 F2 = build/f2/$(FLOW)_$(basename $(notdir $(IMAGE)))_$(WEIGHTS)_$(DMA_WAYS)$(if $(filter 1,$(SIGNED)),_signed)$(if $(filter 1,$(EARLY)),_early)
 S  = build/f2/sim_$(CLK_DIV)
