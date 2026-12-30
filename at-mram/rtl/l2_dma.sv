@@ -48,14 +48,18 @@ module l2_dma #(
   logic [1:0][LW-1:0] add;
   logic [1:0][63:0]   wdata, rdata_q;
   logic [1:0][31:0]   m_add;
-  assign err_o     = (|err) | (push_i & channel_i & (kind_i == 0));
+  // The second channel has no MRAM port. A copy from the MRAM pushed there is reported and not taken; taken, it
+  // would wait for the MRAM for ever and block the channel (found by line coverage: no test had raised this error).
+  logic bad_push;
+  assign bad_push  = push_i & channel_i & (kind_i == 0);
+  assign err_o     = (|err) | bad_push;
   assign m_req_o   = m_req[0];
   assign m_add_o   = m_add[0];
   assign m_ready_o = m_ready[0];
 
   for (genvar c = 0; c < 2; c++) begin : channel
     l2_dma_channel #(.L2_BYTES(L2_BYTES)) i_channel (
-      .clk_i, .rst_ni, .push_i(push_i & (channel_i == c[0])), .kind_i, .far_i, .l1_i, .row_bytes_i, .rows_i, .stride_i, .gap_i,
+      .clk_i, .rst_ni, .push_i(push_i & (channel_i == c[0]) & ~bad_push), .kind_i, .far_i, .l1_i, .row_bytes_i, .rows_i, .stride_i, .gap_i,
       .completed_o(completed_o[c]), .busy_o(), .err_o(err[c]),
       .l2_re_o(re[c]), .l2_we_o(we[c]), .l2_add_o(add[c]), .l2_wdata_o(wdata[c]), .l2_rdata_i(rdata_q[c]),
       .m_req_o(m_req[c]), .m_gnt_i(m_gnt_i & (c == 0)), .m_add_o(m_add[c]), .m_valid_i(m_valid_i & (c == 0)),
@@ -135,17 +139,19 @@ module l2_dma_channel #(
   assign cur    = q[qr_q];
   assign pop    = last_write;
   assign busy_o = qn_q != 0;
+  logic q_take;                                          // a push into a full queue is reported and not taken
   assign err_o  = push_i & (qn_q == (QW+1)'(QUEUE));
+  assign q_take = push_i & ~err_o;
   always_ff @(posedge clk_i or negedge rst_ni)
     if (~rst_ni) begin
       qw_q <= '0; qr_q <= '0; qn_q <= '0; completed_o <= '0;
     end else begin
-      if (push_i) qw_q <= qw_q + 1'b1;
+      if (q_take) qw_q <= qw_q + 1'b1;
       if (pop) begin qr_q <= qr_q + 1'b1; completed_o <= completed_o + 1; end
-      qn_q <= qn_q + (QW+1)'(push_i) - (QW+1)'(pop);
+      qn_q <= qn_q + (QW+1)'(q_take) - (QW+1)'(pop);
     end
   always_ff @(posedge clk_i)
-    if (push_i) q[qw_q] <= '{kind: kind_i, far: far_i, l1: l1_i, row_beats: row_bytes_i[31:3], rows: rows_i, stride: stride_i,
+    if (q_take) q[qw_q] <= '{kind: kind_i, far: far_i, l1: l1_i, row_beats: row_bytes_i[31:3], rows: rows_i, stride: stride_i,
                               gap: gap_i};
 
   // ---- position of the far side and of the L1 side ----

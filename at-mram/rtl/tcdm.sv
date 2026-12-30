@@ -4,7 +4,7 @@
 // 16 word-interleaved 32-bit banks (256 KiB by default), as in Siracusa's L1.
 // The accelerator port is nine consecutive 32-bit words (288 bit) and has priority. The CPU gets
 // a guaranteed slot after CPU_MAX_WAIT refused cycles, so it can never be starved. The same holds for the
-// two 64-bit DMA ports, which come last (port 0 before port 1).
+// two 64-bit DMA ports, which come last (port 0 before port 1, unless port 1 has waited its limit).
 
 module tcdm #(
   parameter int unsigned SIZE_BYTES   = 256*1024,
@@ -90,8 +90,12 @@ module tcdm #(
       else if (~dma_req_i[d] | dma_gnt_o[d]) dma_wait_q[d] <= '0;
       else if (~dma_force[d])                dma_wait_q[d] <= dma_wait_q[d] + 1'b1;
   end
+  // Port 0 comes before port 1, except when port 1 has waited its limit and port 0 has not: without that, port 0
+  // and the CPU could keep port 1 from its banks for ever by taking turns (found by the proof at the end).
+  logic dma_yield;
+  assign dma_yield    = dma_req_i[1] & dma_force[1] & ~dma_force[0] & (dma_banks[0] == dma_banks[1]);
   assign dma_gnt_o[0] = dma_req_i[0] & ~(dma_conflict[0] & acc_gnt_o) & ~(cpu_gnt_o & (|(cpu_banks & dma_banks[0])))
-                      & ~jit_ref[1];
+                      & ~dma_yield & ~jit_ref[1];
   assign dma_gnt_o[1] = dma_req_i[1] & ~(dma_conflict[1] & acc_gnt_o) & ~(cpu_gnt_o & (|(cpu_banks & dma_banks[1])))
                       & ~(dma_gnt_o[0] & (dma_banks[0] == dma_banks[1])) & ~jit_ref[2];
   assign cpu_gnt_o = cpu_req_i & ~(conflict & ~cpu_force);
@@ -129,6 +133,7 @@ module tcdm #(
       end
   end
 
+`ifndef FORMAL   // the proofs are about who is granted, not about what is stored
   for (genvar b = 0; b < NB; b++) begin : bank
     (* ram_style = "block" *) logic [31:0] mem [ROWS];
     always_ff @(posedge clk_i)
@@ -154,5 +159,67 @@ module tcdm #(
   always_comb for (int i = 0; i < 9; i++) acc_rdata_o[i] = b_rdata[acc_bank_q[i]];
   always_comb for (int d = 0; d < 2; d++) dma_rdata_o[d] = {b_rdata[{dma_bank_q[d], 1'b1}], b_rdata[{dma_bank_q[d], 1'b0}]};
   assign cpu_rdata_o = {b_rdata[{cpu_bank_q, 1'b1}], b_rdata[{cpu_bank_q, 1'b0}]};
+`endif
+
+
+`ifdef FORMAL
+  // ---- proofs (formal/tcdm.sby, make prove): hold for every sequence of requests, not only the simulated ones ----
+  // What is assumed about the outside:
+  // - the CPU port does not ask again in the cycle after a grant (an AHB transfer takes at least two cycles);
+  // - a DMA port that was granted a word does not ask for the same pair of banks in the next cycle (both DMAs move
+  //   on by at least one word);
+  // - a DMA port that was refused asks again for the same word.
+  // tb/checks.sv checks all three in every simulation.
+  // the longest wait of the accelerator port and of the two DMA ports; one less and the proof fails
+  localparam int unsigned F_ACC = 4, F_DMA0 = DMA_MAX_WAIT + 1, F_DMA1 = DMA_MAX_WAIT + 3;
+  logic        f_cpu_gnt_q;
+  logic [1:0]      f_dma_gnt_q;
+  logic [1:0][2:0] f_dma_pair_q;
+  logic [1:0]       f_dma_open_q;               // asked and not granted in the cycle before
+  logic [1:0][31:0] f_dma_add_q;
+  logic [15:0] f_used, f_twice;
+  logic [7:0]  f_acc_wait, f_dma_wait [2];
+  always_comb begin
+    f_used = '0; f_twice = '0;
+    if (acc_gnt_o) f_used = acc_banks;
+    if (cpu_gnt_o) begin f_twice |= f_used & cpu_banks; f_used |= cpu_banks; end
+    for (int d = 0; d < 2; d++) if (dma_gnt_o[d]) begin f_twice |= f_used & dma_banks[d]; f_used |= dma_banks[d]; end
+  end
+  always_ff @(posedge clk_i or negedge rst_ni)
+    if (~rst_ni) begin
+      f_cpu_gnt_q <= 1'b0; f_dma_gnt_q <= '0; f_dma_pair_q <= '0; f_dma_open_q <= '0; f_dma_add_q <= '0; f_acc_wait <= '0; f_dma_wait[0] <= '0; f_dma_wait[1] <= '0;
+    end else begin
+      f_cpu_gnt_q <= cpu_gnt_o;
+      f_dma_gnt_q <= dma_gnt_o;
+      f_dma_open_q <= dma_req_i & ~dma_gnt_o; f_dma_add_q <= dma_add_i;
+      for (int d = 0; d < 2; d++) f_dma_pair_q[d] <= dma_add_i[d][5:3];
+      f_acc_wait  <= acc_req_i & ~acc_gnt_o ? f_acc_wait + 1'b1 : '0;
+      for (int d = 0; d < 2; d++) f_dma_wait[d] <= dma_req_i[d] & ~dma_gnt_o[d] ? f_dma_wait[d] + 1'b1 : '0;
+    end
+  logic f_first = 1'b1;                        // the first cycle is a reset
+  always_ff @(posedge clk_i) f_first <= 1'b0;
+  always_comb if (f_first) assume (~rst_ni);
+  always @(posedge clk_i) if (rst_ni) begin
+    assume (~(f_cpu_gnt_q & cpu_req_i));
+    for (int d = 0; d < 2; d++) assume (~(f_dma_gnt_q[d] & dma_req_i[d] & (dma_add_i[d][5:3] == f_dma_pair_q[d])));
+    for (int d = 0; d < 2; d++) assume (~f_dma_open_q[d] | (dma_req_i[d] & (dma_add_i[d] == f_dma_add_q[d])));
+    // 1. a bank serves one port per cycle
+    assert (f_twice == '0);
+    // 2. a grant needs a request
+    assert ((~acc_gnt_o | acc_req_i) & (~cpu_gnt_o | cpu_req_i) & ((dma_gnt_o & ~dma_req_i) == '0));
+    // 3. the CPU's promise: granted at the latest after CPU_MAX_WAIT refused cycles
+    assert (wait_q <= 8'(CPU_MAX_WAIT));
+    assert (~(cpu_req_i & cpu_force) | cpu_gnt_o);
+    // 4. nobody starves: the longest any port can be refused
+    assert (dma_wait_q[0] <= 8'(DMA_MAX_WAIT) & dma_wait_q[1] <= 8'(DMA_MAX_WAIT));
+    assert (f_acc_wait <= 8'(F_ACC));
+    assert (f_dma_wait[0] <= 8'(F_DMA0));
+    assert (f_dma_wait[1] <= 8'(F_DMA1));
+    // each port can be granted, and the forced slots can occur
+    cover (acc_gnt_o & cpu_gnt_o & dma_gnt_o[0] & dma_gnt_o[1]);
+    cover (cpu_req_i & cpu_force & conflict);
+    cover (dma_force[0] & dma_conflict[0]);
+  end
+`endif
 
 endmodule

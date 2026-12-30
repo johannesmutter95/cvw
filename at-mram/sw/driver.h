@@ -20,7 +20,18 @@
 #define BUSY_CYCLES  R64(CTRL + 0x10)
 #define WEIGHT_READS R64(CTRL + 0x18)
 #define TCDM_ACC     R64(CTRL + 0x20)
-#define ERRORS       R64(CTRL + 0x28)
+#define ERRORS       R64(CTRL + 0x28)   // mistakes of the software, counted
+#define ERR_INFO     R64(CTRL + 0x78)   // the first of them: kind (bits 35:32) and address; bit 63: errors raise the interrupt
+#define ERR_KIND(i)  ((uint32_t)((i) >> 32) & 15)
+#define ERR_IRQ      (1UL << 63)
+#define FEATURES     R64(CTRL + 0x80)   // what the hardware is, see rtl/at_mram_subsystem.sv
+#define F_PE_H(f)    ((uint32_t)(f) & 255)
+#define F_PE_W(f)    ((uint32_t)((f) >> 8) & 255)
+#define F_AHEAD(f)   ((uint32_t)((f) >> 16) & 31)
+#define F_SIGNED     (1UL << 24)
+#define F_EARLY      (1UL << 25)
+#define F_FPGA       (1UL << 26)
+#define F_MAGIC(f)   ((uint32_t)((f) >> 56))
 #define READ_AHEAD   R64(CTRL + 0x68)   // MRAM words the weight port reads ahead (0 to 16, 8 after reset)
 #define WEIGHT_DROPS R64(CTRL + 0x70)   // part of WEIGHT_READS: read ahead and not used
 #define DMA_SRC      R64(CTRL + 0x30)
@@ -47,7 +58,7 @@ typedef struct {
   uint32_t in_step, in_line, out_step, out_line;   // bytes from pixel to pixel and from row to row; 0 = packed
 } layer_t;
 
-static volatile int done;
+static volatile int done, error_irqs;
 
 static void putch(char c) { R64(CONSOLE) = c; }
 static void puts_(const char *s) { while (*s) putch(*s++); }
@@ -59,11 +70,13 @@ void trap_handler(uint64_t cause, uint64_t epc) {
   if (cause == ((1UL << 63) | 11)) {
     uint32_t id = PLIC_CLAIM_M;
     if (id == IRQ_GPIO) {
-      IRQ_STATUS = 1;                     // drop the line first ...
+      uint64_t what = IRQ_STATUS;         // bit 0: job done, bit 1: an error was counted (only if ERR_IRQ is set)
+      IRQ_STATUS = what;                  // drop the line first ...
       (void)IRQ_STATUS;
       for (volatile int i = 0; i < 4; i++);  // ... let it pass the GPIO synchroniser ...
       GPIO_HIGH_IP = 1;                   // ... then clear the sticky pending bit
-      done = 1;
+      if (what & 2) error_irqs++;
+      if (what & 1) done = 1;
     }
     PLIC_CLAIM_M = id;
     return;
@@ -188,7 +201,23 @@ static void wait_layer(void) {
 
 static void run_layer(const layer_t *l, uint32_t weights, uint32_t flags) { start_layer(l, weights, flags); wait_layer(); }
 
+// A program is compiled for one size of the array (PE_DIM) and may use the signed weights and the early loading.
+// On hardware that is something else it would compute wrong results without a word, so it stops here instead.
+static void check_features(uint64_t needs) {
+  uint64_t f = FEATURES;
+  if (F_MAGIC(f) == 0xA7 && F_PE_H(f) == PE_DIM && F_PE_W(f) == PE_DIM && (f & needs) == needs) return;
+  puts_("this program does not fit this hardware: built for "); putu(PE_DIM); puts_("x"); putu(PE_DIM);
+  puts_(", found "); putu(F_PE_H(f)); puts_("x"); putu(F_PE_W(f)); kv(", feature bits missing ", (needs & ~f) >> 24);
+  R64(WIN + 0x9FFFF8) = 98;
+  for (;;);
+}
+
 static void platform_init(void) {
+#ifdef EARLY_LOAD
+  check_features(F_EARLY);
+#else
+  check_features(0);
+#endif
   // interrupt path: accelerator -> GPIO pin 0 -> PLIC -> Wally
   GPIO_INPUT_EN = 1; GPIO_HIGH_IP = 1; GPIO_HIGH_IE = 1;
   PLIC_PRIO(IRQ_GPIO) = 1; PLIC_THR_M = 0; PLIC_EN_M = 1u << IRQ_GPIO;

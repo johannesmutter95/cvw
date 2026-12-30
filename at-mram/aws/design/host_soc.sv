@@ -18,7 +18,7 @@ import cvw::*;
 
 module host_soc #(
   parameter int unsigned PE      = 4,
-  parameter int unsigned CLK_DIV = 4,          // only reported to the host
+  parameter int unsigned CLK_DIV = 2,          // only reported to the host
   parameter int unsigned CONSOLE_BYTES = 16384
 ) (
   input  logic        clk_i,

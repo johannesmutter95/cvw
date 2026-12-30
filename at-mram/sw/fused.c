@@ -29,6 +29,8 @@ int main(void) {
   READ_AHEAD = AHEAD;   // make ... AHEAD=0 switches the read-ahead of weights off
 #endif
   uint64_t busy = 0, waiting = 0, errors = 0, reads = 0, sram = 0, drops = 0;
+  uint64_t first_error = 0;
+  int error_layer = 0;
   static uint64_t layer_busy[N_LAYERS], layer_wait[N_LAYERS], layer_cycles[N_LAYERS];
   // The job registers are the same for every image: worked out once here, outside the time of an image.
   static uint32_t regs[N_JOBS][24];
@@ -55,6 +57,7 @@ int main(void) {
     for (uint32_t k = 0; k < j->n_end; k++) start(t++);
     uint64_t b = BUSY_CYCLES, now = cycle();
     busy += b; reads += WEIGHT_READS; drops += WEIGHT_DROPS; sram += TCDM_ACC; errors += ERRORS; waiting += t1 - t0;
+    if (!first_error) { first_error = ERR_INFO; error_layer = j->layer; }
     layer_busy[j->layer] += b; layer_wait[j->layer] += t1 - t0; layer_cycles[j->layer] += now - last;
     last = now;
   }
@@ -71,6 +74,9 @@ int main(void) {
   kv("  of which read ahead and not used ", drops);
   kv("  accelerator SRAM accesses ", sram);
   if (errors) kv("  errors                  ", errors);
+  if (first_error) {
+    puts_("  first error: kind "); putu(ERR_KIND(first_error)); puts_(" at address "); putu((uint32_t)first_error); kv(" in layer ", error_layer + 1);
+  }
   print_answer();
   return (int)errors;
 }

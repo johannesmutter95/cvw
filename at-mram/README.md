@@ -41,6 +41,14 @@ Wally's own tool chain and `setup.sh` are not needed.
     make check                     # one layer of every kind, about a minute after the first build
     make check-tiles               # four tiled blocks through the second-level memory and its DMA
     make check-tcdm                # the activation memory alone, see "Tests of the tests"
+    make check-regs                # the registers: values after reset, read back, writes while a copy runs
+    make check-reset               # a reset in the middle of a job, six times; the program must pass afterwards
+    make check-modes               # N-EUREKA modes MobileNet-V2 never uses: unscaled sums, shift per channel, preloaded sums
+    make check-same                # with their options off, our N-EUREKA patches must not show: cycle by cycle against a build without them
+    make prove                     # proofs for the arbiter of the activation memory (pip install yowasp-yosys z3-solver)
+    make check-model               # the cycle model against 422 simulated layers
+    model/cycles.py --kernel 3 --height 14 --width 14 --kin 96 --kout 96   # cycles of a layer without simulating it
+    make coverage                  # which lines of rtl/ no test reaches (a quarter of an hour)
     make check JITTER=1            # the same checks with random memory timing, see "Tests of the tests"
     make run                       # 8x8 pixels, 64 -> 64 channels
     make run H=7 W=5 KIN=40 KOUT=24 SEED=3
@@ -528,8 +536,10 @@ an AWS account.
 
 - `aws/design/cl_at_mram.sv` fits Amazon's shell. The host uses one interface only: 32-bit registers over PCIe ("OCL",
   BAR0). `host_soc.sv` has the address map.
-- The design runs at 62.5 MHz, a quarter of Amazon's 250 MHz clock. `CLK_DIV=5` to `8` makes it slower if Vivado cannot meet
-  the timing. `host_bridge.sv` is the crossing between the two clocks.
+- The design is set to 125 MHz, half of Amazon's 250 MHz clock (`CLK_DIV=2`), and to signed weights. Both are a choice
+  made on 28 December 2026 for speed; before, it was 62.5 MHz and unsigned weights. **125 MHz is a target, not a result:**
+  no Vivado run has been made, and Wally on an FPGA usually runs well below that. If Vivado cannot meet the timing, a
+  larger divider makes the design slower: `CLK_DIV=3` is 83 MHz, `4` is 62.5 MHz, up to `8`. `host_bridge.sv` is the crossing between the two clocks.
 - While Wally is held in reset, the host writes weights and program into the MRAM and the photo into the second-level SRAM.
   Wally then starts from the MRAM: `sw/boot.S` copies the program to the program RAM and jumps to it. Wally's sources are
   unchanged. Its configuration maps the MRAM a second time at 0x91000000 as cacheable memory, because it does not fetch
@@ -561,7 +571,7 @@ cvw/at-mram/aws/make_cl.sh aws-fpga
 cd aws-fpga && source hdk_setup.sh
 export CL_DIR=$PWD/hdk/cl/developer_designs/cl_at_mram
 cd $CL_DIR/build/scripts
-./aws_build_dcp_from_cl.py -c cl_at_mram --no-encrypt      # several hours; CLK_DIV=5 in front for 50 MHz
+./aws_build_dcp_from_cl.py -c cl_at_mram --no-encrypt      # several hours; CLK_DIV=3 in front for 83 MHz, 4 for 62.5 MHz
 ```
 
 Look at the result before going on:
@@ -583,10 +593,11 @@ sudo fpga-load-local-image -S 0 -I agfi-...
 sudo ./run_f2 -m mram.bin -i l2.bin -e l2_expect.bin
 ```
 
-The last lines should be "answer: class ...", "0 of 524288 words differ from the reference" and "PASS". At 62.5 MHz one photo
-takes 44 ms (2,739,029 cycles), plus about 4 ms for start-up and printing. With `SIGNED=1` added to `make f2-image`
-it takes 39 ms (2,431,930 cycles); that changes a few weights of the network, see "Prepared job settings, and weights
-without the offset pass".
+The last lines should be "answer: class ...", "0 of 524288 words differ from the reference" and "PASS". In simulation one photo
+takes 21.7 ms at 125 MHz with signed weights (2,707,537 cycles, start-up and printing included). The same at 83 MHz
+would be 32.5 ms and at 62.5 MHz 43.3 ms; with unsigned weights (`SIGNED=0` for `make f2-image`) it is 3,014,804 cycles,
+48.2 ms at 62.5 MHz. Signed weights change a few weights of the network (840 instead of 844 of 1,000 photos right), see
+"Prepared job settings, and weights without the offset pass".
 
 **Checked in simulation**
 
@@ -674,6 +685,388 @@ and found its own 99.8% right and never in time. Counted the same way on the who
 
 So the weight side has nothing left to give. 16 words are slower than 8 because the extra reads get in the way of
 real ones, the effect Cache-22 describes for prefetches that compete with misses.
+
+## Random layers and bus rules
+
+Two checks taken from the test environments of other RISC-V cores:
+[core-v-verif](https://github.com/openhwgroup/core-v-verif) and [cv32e40p](https://github.com/openhwgroup/cv32e40p)
+(OpenHW), with [CVA6](https://github.com/openhwgroup/cva6), [Cheshire](https://github.com/pulp-platform/cheshire) and
+[BOOM](https://github.com/riscv-boom/riscv-boom) read alongside. Their processors have nothing for this design, for
+the reason given above: the accelerator is busy for 93% of a photo.
+
+**Random layers** (`make check-random COUNT=20 RSEED=1`, `RJITTER=1` adds random memory timing; `scripts/random_layers.py`).
+Those cores are tested with programs drawn at random (riscv-dv, csmith). The counterpart here is a layer drawn at
+random: kernel, padding, stride, weight order, signed weights, read-ahead depth, early loading, and sizes taken
+mostly from the edges, that is channel counts next to multiples of 32 and image sizes next to multiples of the patch.
+Both bugs found in N-EUREKA so far sat at such an edge. Each layer is one `make run`; a failure prints the line that
+repeats it. 105 layers ran (45 from seed 1, 60 from seed 2 with random timing), and every output byte matched.
+
+The first runs failed eight times. Seven were faults of the test program, not of the hardware: a job of a few hundred
+cycles ends before a DMA copy can end "during the job" (now a note; `make check` still demands it of its own layers),
+and an input shorter than 8 bytes made the CPU read test divide by zero. The eighth is the bus rule described below.
+
+**Bus rules** (`tb/checks.sv`, in every simulation). The tests compare bytes at the end of a job. These checks watch
+the wires in every cycle and stop the simulation where a rule breaks, with its name. They are bound to the modules
+from outside; the files in `rtl/` are unchanged and the FPGA scripts leave the file out.
+
+| Where | Rule |
+| --- | --- |
+| Activation memory | a bank serves one port per cycle; a grant needs a request; the nine words of the accelerator port lie in nine banks; the CPU never waits longer than promised; no port waits more than 4,096 cycles |
+| MRAM | credits, reads under way and words waiting always add up to 16; no CPU access beyond the end; a word that is shown stays until it is taken |
+| Weight port | a weight word stays until the accelerator takes it; a request that was not granted comes back for the same word |
+| MRAM read port | it changes owner only while no answer is outstanding; no answer is taken that nobody asked for |
+| Whole subsystem | a busy accelerator that touches no memory for 20,000 cycles, or a CPU access that waits that long, is reported as stuck at once instead of at the time limit |
+
+All rules hold in `make check`, `check-tiles`, with random timing, and in the 105 random layers. One had to be
+written differently than planned. The bus these blocks use says that a request stays up until it is granted. In one
+random layer with random timing N-EUREKA's weight source took a request back for 25 cycles, because the multipliers
+could not take weights, and then asked again for the same word. The weight adapter copes with that, and the outputs
+were right. A memory that starts work on a request before it grants it would not cope. The rule now checked is the one the
+adapter needs, and the test bench prints how often a request was taken back.
+
+**Lines never reached.** With Verilator's line coverage (`make run VERILATOR="verilator --coverage-line" B=build/cov
+SIMARGS=+verilator+coverage+file+build/cov/c.dat`, then `verilator_coverage --annotate`; about fifteen times slower) the
+first four layers of `make check` reach every line of `rtl/` except the second-level DMA, which only the tiles use.
+In N-EUREKA's control they never reach four things: loading the accumulators from memory before a job (`STREAMIN`),
+output without scaling (32 bit), and the wait states `UPDATEIDX_WAIT` and `NORMQUANT_SHIFT`. The driver uses none of
+them, so they are untested here, not known to be wrong.
+
+## Wrong addresses are counted
+
+Taken from Cheshire's bus-error unit and the bus errors of cv32e40p. Before, every address of the 32 MiB window
+answered: an access behind the 256 KiB of activation SRAM landed somewhere inside it, a register that does not exist
+read as 0, and nothing told the program. Now the subsystem counts these mistakes in `ERRORS` and keeps the first one
+(kind and address) in the new register `ERR_INFO` (+0x78); bit 63 of it lets an error raise the interrupt
+(`IRQ_STATUS` bit 1). Wally ignores the error line of its bus, so a counter is all that can reach the program.
+
+| Kind | Mistake | What happens |
+| ---: | --- | --- |
+| 1 | write to the locked MRAM, weight read not aligned to 32 bytes | as before: ignored and counted |
+| 2 | CPU access where nothing is: behind the activation SRAM, behind the MRAM, a register that does not exist, the unused 6 MiB | reads 0, a write is ignored |
+| 3 | queued DMA: transfer into a full queue, or of a kind its channel cannot do | as before |
+| 4 | weight read behind the end of the MRAM | counted; it still wraps around |
+| 5 | copy of the fast DMA that would leave the MRAM or the activation SRAM | the copy does not start |
+
+The first version also counted every access of the accelerator and of the queued DMA beyond the end of the activation
+SRAM. The whole photo then reported 155,768 errors, all of them intended: N-EUREKA reads the pixels around a padded
+image from before the buffer and replaces them, and the photo program uses the activation SRAM as a ring, so results
+are written across its end on purpose (`model/gen_fused.py`). Those wrap-arounds are therefore not errors. The short
+tests had not shown this; only the photo did.
+
+`sw/main.c` makes each mistake of kinds 2, 4 and 5 once and demands the right count, kind and address, unchanged
+memory, and exactly one interrupt when that is switched on. With the old wrap-around planted back into the hardware
+the test fails (7 complaints). `make check`, `check-tiles`, random timing, 10 random layers and the whole photo pass;
+the accelerator's cycle counts are unchanged. The whole photo takes 2,741,042 cycles instead of 2,737,716 (+0.1%),
+because the interrupt routine and the photo program each read one more register per job.
+
+## Feature register
+
+Taken from Cheshire's `hw_features`. The read-only register `FEATURES` (+0x80) says what the hardware is: rows and
+columns of processing elements, the most words the read-ahead takes, whether signed weights and early input loading
+exist, whether it is the FPGA build, the sizes of the two memories, a version, and 0xA7 in the top byte so that a
+program can tell the register is there. `platform_init()` in `sw/driver.h` compares it with what the program was
+compiled for and stops with exit code 98 and one line of text if they differ.
+
+Tried with the check taken out: a program for 6x6 on the 4x4 hardware gets 1,789 of 4,096 output bytes wrong and says
+nothing else. A program for 4x4 on the 6x6 hardware computed the plain 1x1 layer correctly; padded layers were not
+tried, and their padding is counted from the edge of the array, so the check asks for the same size in both
+directions. The Amazon host program does not read the register yet: it reaches only its own registers.
+
+## Register test
+
+`make check-regs` (`sw/regs.c`, under a second; after the reset-value and access tests of core-v-verif). It needs no
+weights and no layer, and runs before anything else has written a register:
+
+- every control register reads its reset value (all 0, `READ_AHEAD` 8, `FEATURES` as built), and reading them counts
+  no error;
+- each writable register keeps exactly the bits that exist: `MRAM_LOCK` one bit, `DMA_SRC` and `DMA_DST` 32,
+  `READ_AHEAD` every value from 0 to 31 (above 16 it becomes 16), `ERR_INFO` only the interrupt switch;
+- the counters and `FEATURES` do not change when written, and a write to `BUSY_CYCLES` clears all of them together
+  with the first error;
+- `DMA_SRC`, `DMA_DST` and `DMA_LEN` are written while a copy of 2,048 bytes runs: the copy arrives whole at its own
+  destination, nothing lands behind it, and the second start is ignored;
+- N-EUREKA's 24 job registers hold what is written.
+
+It found no fault. Seven bugs planted in these registers and in the error counting of the section above
+(`scripts/mutation.py --only C1,C2,C3,C4,C5,C6,C7`) are all noticed: four by this test (`READ_AHEAD` not limited, a
+copy restarted by a write, the first error kept over a clear, `MRAM_LOCK` taking the wrong bit) and three by the
+wrong-address experiment at the end of `make check`. `scripts/mutation.py` now plants 37 bugs; the tables in "Tests
+of the tests" are from the run of the first 27.
+
+## Giving a job up: soft clear and reset
+
+Two things no test did before: stop a job in the middle. (After the mid-run clear and reset tests of core-v-verif.)
+
+**Soft clear** (part of every `make run`, so of `make check` and of every random layer). The test program starts the
+layer, waits until the accelerator has been busy for a tenth of the job, two tenths, up to eight tenths, and writes
+N-EUREKA's soft clear. The job given up takes its weights from the MRAM with and without prefetch and from the SRAM
+in turns. Then the layer runs again from the start. The accelerator must stop within four cycles and must not report
+a job as done; its inputs, scales, biases and weights must be untouched; the next job must be right, read as many
+weight words and take as long as an undisturbed job (2 cycles allowed).
+
+This found a fault in our own weight port. A weight word that the accelerator had asked for and that was still on its
+way out of the MRAM at the moment of the clear stayed at the head of the MRAM's answers. The next job received it as
+its first weight word, every later word arrived one place late, and every job after that was wrong too, until a
+reset: 1,776 to 1,893 wrong output bytes on the 3x3 layers of `make check`. Whether it happens depends on the cycle
+of the clear, so the first layers tried passed. A job that ends by itself never leaves such a word behind, which is
+why the fault could not show before; software that gives a job up, for example after a time limit, would have met it.
+The fix is in `rtl/weight_port_adapter.sv`: when the accelerator is not busy, the read-ahead stage throws away every
+answer still on its way, also the ones that had been asked for, and the list of open requests is emptied. A complete
+job takes exactly as many cycles as before (`results/check_cycles.txt` is unchanged). Taking either half of the
+fix out again (`scripts/mutation.py --only G1,G2`) makes `make check` fail.
+
+**Reset** (`make check-reset`, about two minutes; `+reset_busy=<n>` for the test bench). The test bench pulls the
+reset in the cycle in which the accelerator has been busy for n cycles in total, so always inside a job, for six
+values of n: with up to nine MRAM answers on their way, and once while the fast DMA copies. The memories keep their
+content, as on a chip. The program starts again from its first instruction and must pass every experiment. It does,
+at all six places.
+
+## Sleep: Wally's clock stops while it waits
+
+During a photo the CPU does almost nothing: it starts a job, executes `wfi` and waits for the interrupt. In `wfi`
+Wally stalls its pipeline, but its clock keeps running, and a running clock is most of what an idle core costs.
+cv32e40p has a sleep unit that stops the core's clock for that time; `SLEEP=1` does the same here, for any target
+that simulates.
+
+The clock of the whole Wally SoC (core, caches, RAM, CLINT, PLIC, GPIO) passes a clock gate. It stands still while
+
+- the core says that it waits in `wfi`,
+- the subsystem's interrupt line is low,
+- and the bus to the subsystem is idle, so that no answer of the subsystem can be missed.
+
+It runs again in the cycle in which the subsystem raises its interrupt. The interrupt then travels through GPIO and
+PLIC to the core as usual. The subsystem (accelerator, memories, DMAs) keeps its clock. Wally itself is not
+changed: the gate and the three conditions are in the test bench (`tb/tb_at_mram.sv`), which reads the core's own
+signal `WaitM`. A chip or an FPGA needs that signal as an output of `wallypipelinedsoc`, a three-line change in Wally
+that is not made here, and its library's gate cell (a BUFGCE on an FPGA).
+
+| 4x4 | Without sleep | `SLEEP=1` |
+|---|---:|---:|
+| whole photo, cycles from start to end of the program | 2,908,478 | 2,905,921 |
+| of which Wally's clock stands still | 0 | 2,631,452 (91%) |
+| wrong output values | 0 | 0 |
+| `make check`: accelerator cycles of the seven layers | as recorded | as recorded |
+
+Checked with `SLEEP=1`: `make check`, also with random memory timing, `make check-tiles` (clock off for 80% of a
+block), `make check-photo`, `make check-regs` and a reset in the middle of a job. Two bugs planted by hand: without
+the interrupt in the condition Wally never wakes and the run ends at the time limit, so the tests notice. Without
+the bus in the condition every test still passes, because Wally has finished its bus accesses before it reaches
+`wfi` in all our programs; that condition is a safety net no test reaches.
+
+What it is worth in energy is not in the estimate above: that model has one figure for the whole cluster and none
+for the cores alone. The figure that can be given is the 91%.
+
+Limits. While the clock stands, `mcycle` and the CLINT's timer stand too. A program therefore must not sleep this
+way while it waits for a timer interrupt, and the cycle counts the programs print with `SLEEP=1` leave the sleeping
+time out (the test bench's count and `BUSY_CYCLES` are right). A chip would keep the timer on the running clock.
+
+## Modes MobileNet-V2 never uses
+
+Line coverage had shown that no test reaches three of N-EUREKA's modes. `make check-modes` (`sw/modes.c`,
+`model/gen_modes.py`; four layers, a few seconds each) runs one layer in each of them and compares every output
+with what Python computes:
+
+| Mode | CONFIG0 | What N-EUREKA does |
+|---|---|---|
+| unscaled sums | bit 4 off, bits 22:21 = 2 | writes the sums themselves, 32 bits per output channel, four times the bytes per pixel |
+| shift per channel | bit 24 | reads one shift per output channel from memory (pointer in job register 4) |
+| preloaded sums, 32 bits | bits 14 and 15 | the sums start from values in memory (pointer in job register 24) instead of from 0 |
+| preloaded sums, 8 bits | bit 14 | the same with bytes, which it takes as two's complement |
+
+The four layers are a 1x1 layer, a 1x1 and a 3x3 layer whose image is no multiple of the array and that have more
+than 32 output channels (40 and 64), and a depthwise layer. Each program ends with a plain job, to see that no mode
+leaves something behind.
+
+The first three modes worked at once. The preloaded sums were wrong, in 159 of 2,240 bytes, in exactly one
+situation: prefetch, an image that is no multiple of the array, and more than 32 output channels. The cause is our
+own early input loading ("Loading the next inputs early"): it loads the next inputs while the results are written
+out, and a job with preloaded sums reads its preload values through the same port right after that. Early loading
+is now switched off for jobs with preloaded sums (`patches/neureka-early-input-load.patch`, one term). Nothing
+changes for other jobs: the cycle counts of `make check` and of the whole photo are as before. MobileNet-V2 does not
+use preloaded sums, so no earlier result was affected.
+
+Checked: 4x4 and 6x6, random memory timing; with the term taken out again (`scripts/mutation.py --only N5`) the
+test fails. Not covered: 16-bit scales and outputs, and the control state `UPDATEIDX_WAIT`, which is a matter of
+timing inside N-EUREKA and cannot be asked for.
+
+### Residual additions through preloaded sums: measured, not built
+
+MobileNet-V2 has ten residual additions. Here each is a job of its own, a 1x1 layer from both operands to the sum
+(`model/mobilenet.py`, `add_layer`); together they take 118,267 of the 2,739,621 cycles of a photo, 4.3%. The idea
+was to let the layer before the addition start its sums from the other operand, so that the addition costs no job.
+
+It does not work out, for two reasons.
+
+- The preload is added to the sums as it is, before the layer's own scale. The other operand needs a factor of its
+  own first (the two operands have different scales), and N-EUREKA cannot multiply the preload. The 8-bit preload
+  is therefore of no use. A 32-bit preload has to be computed by a job with unscaled output, so a job remains.
+- Timed on the shape of the additions at 14x14 with 96 channels: the addition as it is takes 14,573 cycles. A job
+  with unscaled output takes 9,448, and starting the sums from 32-bit values makes the layer before 3,326 cycles
+  slower (four times the bytes to read, and no early loading). That is 12,774 against 14,573, 12% less, or about
+  0.5% of a photo.
+
+And the result would no longer be bit for bit TensorFlow's, because the rounding and clipping between the two layers
+would be gone. Half a percent is not worth that, so the photo program is unchanged. The modes themselves are tested
+above and stay available.
+
+## With the options off, the patches do not show
+
+Two of our patches to N-EUREKA add options: signed weights (CONFIG0 bits 27 and 28) and early input loading (bit 29).
+A job that sets none of the bits must run exactly as if the patches were not there. `make check-same` shows that by
+comparison, not by reading the code: it builds a second simulation (`build/ref4`) from a copy of N-EUREKA in which
+both patches are taken out again, runs the same program in both, and compares everything the accelerator drives in
+every cycle in which it is busy or asks for something: busy, the two event lines, and on both memory ports requests,
+addresses, write enables and write data (`+ports=<file>` in the test bench writes the lines). What a port carries
+while it does not ask is left out; N-EUREKA leaves the previous values there, and they differ between the builds.
+
+Six layers (the layers of `make check` without the signed one), each with its ten or so jobs including the soft
+clears in the middle of a job: 212,418 cycles compared, all alike. The other patches (the weight port of its own, the
+tied test pin, the FPGA variants of gates and latches) are in both builds, because the subsystem does not fit
+N-EUREKA without the first; this check says nothing about them. It is a comparison of runs, not a proof for all
+inputs. It runs every night.
+
+## Proofs for the arbiter of the activation memory
+
+Simulation shows that the rules hold in the runs that were simulated. `make prove` (`formal/tcdm.sby`, SymbiYosys
+with z3, 15 seconds) shows for the arbiter in `rtl/tcdm.sv` that they hold for every sequence of requests on its
+four ports, by induction. The rules are written at the end of `tcdm.sv`:
+
+1. a bank serves one port per cycle;
+2. a grant needs a request;
+3. the CPU is granted at the latest after 8 refused cycles;
+4. nobody waits for ever: the accelerator at most 4 cycles, DMA port 0 at most 9, DMA port 1 at most 11. With one
+   cycle less in any of the three the proof fails, so these are the true maxima.
+
+The prover is allowed to do anything on the accelerator's port. For the other three ports it is told what a sensible
+master does: the CPU does not ask again in the cycle after a grant, a DMA port that was granted a word moves on to
+another pair of banks, and a DMA port that was refused asks again for the same word. `tb/checks.sv` now holds the
+real CPU and the real DMAs to these three rules in every simulation, so the proof and the simulation meet.
+
+**What it found.** Without the last two rules the accelerator can be kept waiting for ever, which is as it should
+be (a master that changes its mind every cycle is not a master). But with them, rule 4 still failed for DMA port 1:
+port 0 and the CPU can take turns on its banks, port 0 in one cycle and the CPU in the next, and port 1 never gets
+in, although its promised slot is due. The promise only held the accelerator back, not the other two. Our DMAs
+cannot do this (the fast DMA comes back to the same banks only every eighth word), so no simulation was affected,
+and none could have found it. The arbiter now lets port 1 go before port 0 once port 1 has waited its limit (one
+term, `dma_yield`). Cycle counts of `make check`, the tiles and the whole photo are unchanged.
+
+Four bugs planted in a copy of the arbiter each make the proof fail at the rule they break: without `dma_yield` rule
+4 for port 1, without the CPU's forced slot rule 3, without the order between the DMA ports rule 1 after two
+cycles, without the DMAs' forced slots rule 4 for port 0.
+
+Not proven: the content of the memory (the proof leaves the storage out; `make check-tcdm` compares it with a byte
+array), and the owner of the MRAM's read port, which is part of `at_mram_subsystem.sv` and only checked in
+simulation.
+
+## Cycle model
+
+`model/cycles.py` works out how many cycles the accelerator is busy with a layer from the layer's shape alone, for the
+4x4 array and each of the three weight sources:
+
+    $ model/cycles.py --kernel 3 --height 14 --width 14 --kin 96 --kout 96
+      weights from MRAM, prefetch:          45494 cycles
+      weights from MRAM, no prefetch:       51363 cycles
+      weights from SRAM port:               46921 cycles
+
+It walks the same three loops as N-EUREKA (groups of 32 output channels, patches of 4x4 pixels, groups of 32 input
+channels) and counts what each pass has to move: rows and columns of the patch, weight words, channels. What each of
+these costs in cycles is not derived from the hardware description but fitted to simulations: 422 layers of random
+shape (`scripts/random_layers.py --plain --record`, kept in `results/cycle_data.txt`), costs in
+`results/cycle_model.json`. So it is a description of what the hardware does, not an explanation.
+
+How good it is, fitted on 295 of the layers and tested on the other 127, which the fit has not seen:
+
+| weight source | jobs of 1,000 cycles or more: half within, nine of ten within, worst | shorter jobs: half, nine of ten, worst |
+|---|---|---|
+| SRAM port          | 0.01%, 0.2%, 0.7% | 0.04%, 0.5%, 2.3% |
+| MRAM, no prefetch  | 0.5%, 2.1%, 19%   | 1.7%, 4.7%, 11%   |
+| MRAM, prefetch     | 0.5%, 2.0%, 4.6%  | 2.5%, 7.1%, 31%   |
+
+All cycles of the 127 test layers together are off by 0.1%. The six fixed layers of `make check`, which are not among
+the 422, come out within 2.4% (1,161 for 1,147, 1,439 for 1,442, 5,504 for 5,526 cycles with prefetch).
+
+With the weights in the SRAM the model is nearly exact, and for 3x3 layers the fitted costs are whole numbers one can
+read: 55 cycles per input group plus 8 per output channel (one per bit of the weights), and per patch 15 cycles plus
+4 per row, 1 per column and one per 4 and per 8 output channels for scaling and writing out. With the weights in the
+MRAM the model is less sharp, most of all for groups of fewer than about 16 output channels: there the sums are done
+before the next inputs are loaded and before the read-ahead has the next weights, and which of the three sets the
+time changes from pass to pass. The model has no notion of that race, only terms that bend with the channel count.
+
+What it is for: the cost of a layer or a network before anything is simulated, and a second opinion when a change
+moves cycle counts. What it is not: it knows the default options only (stream order, early loading, read-ahead 8,
+4x4), and not the photo program's flow, which keeps data in the SRAM between layers. `make check-model` (in CI)
+compares it with the recorded layers. `make run QUICK=1` runs only the three plain jobs of a layer, without the
+experiments; the recording uses it.
+
+## A register on the MRAM's read data, if the clock needs it
+
+The MRAM's read data goes straight to whoever takes it: to N-EUREKA's multipliers through the weight port, and
+through the fast DMA to the write port of the activation SRAM. In a real MRAM macro the data comes late in the cycle,
+so this is a likely longest path. `MRAM_REG=1` (a parameter of `at_mram_subsystem`, `make ... MRAM_REG=1`, own build
+directory) puts a register between the MRAM and all of them. It takes a word whenever it is empty or its word is being
+taken, so every word arrives one cycle later and the rate stays the same. It is off by default, and with it off the
+hardware is the same as before.
+
+What it costs, 4x4:
+
+| | without | with | |
+|---|---|---|---|
+| 1x1 layer, 8x8, 64 to 64 channels, MRAM with prefetch | 1,147 | 1,163 | +1.4% |
+| 3x3 layer, 8x8, 32 to 32 channels | 1,442 | 1,444 | +0.1% |
+| depthwise layer | 432 | 432 | 0 |
+| any layer with the weights in the SRAM | | | 0 |
+| the whole photo | 2,739,621 | 2,765,425 | +0.9% |
+
+The 1x1 layers pay because they read a weight word nearly every cycle and each group of words starts a cycle later;
+3x3 layers spend eight cycles on every word anyway.
+
+Tested with the register in: `make check`, `check-tiles`, `check-regs`, `check-modes`, `check-reset`, the layers and
+tiles with random timing, the tiles with sleep, and the whole photo all pass. A bug planted in it (it takes a new word
+although the old one was not taken yet) gives 4,018 wrong bytes in the first layer. CI runs layers and tiles with it
+every night.
+
+Not measured: what it gains. That needs a timing run with a real MRAM macro or on the FPGA, which this container
+cannot do. On the Amazon F2 the MRAM is a block RAM with its own output register, so there the option probably
+changes little; it is meant for a chip.
+
+## Line coverage
+
+`make coverage` runs the short regression (layers, tiles, registers, modes, one reset) in a build that counts which
+lines of the hardware description run (`COV=1`, Verilator's line coverage, limited to `rtl/` and N-EUREKA by
+`tb/coverage.vlt`; with Wally counted too the simulation is ten times slower). `scripts/coverage_report.py` then lists
+every line of `rtl/` that no test reached and compares the list with `results/coverage.txt`. A line that is not
+reached and not in that file fails the run, so new hardware needs a test that runs it or a deliberate entry there.
+It runs every night and keeps the report and the annotated sources. Here it takes about 40 minutes.
+
+State: every counted line of our six files is reached, and `results/coverage.txt` is empty. Of N-EUREKA, 87%
+of the counted lines are reached; the rest are the 16-bit and shift-only output modes, the test wrapper of the input
+buffer and the wait state of the loop counter, none of which this design uses.
+
+**What it found.** The first report had one line of ours unreached: the one that records an error of the queued
+DMA. No test had ever raised that error. The test written for it (in `sw/main.c`, wrong addresses) pushes a copy from
+the MRAM onto the DMA's second channel, which has no MRAM port. The error was reported as it should be, but the
+transfer was queued all the same and waited for the MRAM for ever: the channel was dead until the next reset. Now a
+refused transfer is reported and not taken, and the same holds for a push into a full queue (that second case is
+changed by reading only; no test fills the queue). Cycle counts are unchanged.
+
+A caution about the number: Verilator counts blocks of statements and branches, not every line and not every
+condition inside an expression. "Reached" says a block ran, not that its result was checked; `scripts/mutation.py`
+is the test for that.
+
+## The state after all of it (28 December 2026)
+
+Run on the final sources, after the twelve steps above:
+
+- `scripts/mutation.py`, all 37 bugs: 36 noticed (27 by the layers, 5 by the register test, 1 by the mode test,
+  3 by the tiles), the one left is the guard that no run reaches. Two more were added afterwards: a
+  refused transfer of the queued DMA that is queued all the same (Q1, noticed by the layers), and the arbiter without
+  its `dma_yield` term (Y1). No simulation notices Y1, as expected: only `make prove` does.
+- 6x6 array: `check`, `check-tiles`, `check-regs`, `check-modes`, `check-reset`, `check JITTER=7`, the whole photo
+  (1,832,910 block cycles) and ten random layers pass.
+- `make f2-sim` (Amazon F2 version): the photo is classified correctly, 3,014,804 cycles, 48.2 ms at 62.5 MHz with
+  start-up and printing (since then set to signed weights and 125 MHz: 2,707,537 cycles, 21.7 ms). It had not started any more since the random-timing test was added, because the memory
+  models look for a `+jitter` option and the F2 simulation never handed Verilator an option list. Nobody noticed,
+  because nothing ran it; it is in the nightly job now.
 
 ## Changes to third-party code
 

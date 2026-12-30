@@ -3,13 +3,13 @@
 //
 // Amazon's shell owns PCIe and gives the design a 250 MHz clock. The host reaches the design through the OCL interface
 // only (AXI4-Lite, BAR0 of the application function); see host_soc.sv for the addresses. Everything else is tied off.
-// The design runs on that clock divided by CLK_DIV: 4 = 62.5 MHz, 5 = 50 MHz, 6 = 41.7 MHz, 8 = 31.25 MHz.
+// The design runs on that clock divided by CLK_DIV: 2 = 125 MHz, 3 = 83.3 MHz, 4 = 62.5 MHz, 5 = 50 MHz, 6 = 41.7 MHz, 8 = 31.25 MHz.
 
 `include "cl_at_mram_defines.vh"
 `include "cl_id_defines.vh"
 
 module cl_at_mram #(
-  parameter int unsigned CLK_DIV = 4,
+  parameter int unsigned CLK_DIV = 2,
   parameter int unsigned PE      = 4
 ) (
   `include "cl_ports.vh"

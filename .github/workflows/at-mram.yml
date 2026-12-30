@@ -76,18 +76,44 @@ jobs:
       working-directory: at-mram
       run: |
         export PATH="$HOME/verilator/bin:$PATH"
+        python3 -m pip install --break-system-packages --quiet yowasp-yosys z3-solver
+        make prove                    # the arbiter of the activation memory, for all sequences of requests
         make check                    # every output byte, and the accelerator's cycle counts
+        make check-model              # the cycle model against the recorded layers
         make check-tiles              # the second-level memory and its DMA
         make check-tcdm               # the activation memory alone: promised slots, random accesses
+        make check-regs               # registers: reset values, read back, writes while a copy runs
+        make check-reset              # a reset in the middle of a job, six times
+        make check-modes              # accelerator modes MobileNet-V2 never uses
         make check JITTER=1           # the same with random memory timing
         make check-tiles JITTER=1
+        make check-tiles SLEEP=1      # Wally's clock stopped while it waits for the accelerator
+        make check-random COUNT=20    # layers of random shape and options
 
     - name: Whole photo
       if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
       working-directory: at-mram
       run: |
         scripts/fetch_model.sh
-        PATH="$HOME/verilator/bin:$PATH" make check-photo
+        export PATH="$HOME/verilator/bin:$PATH"
+        make check-photo
+        make check-photo SLEEP=1
+        make check-same               # N-EUREKA with and without our option patches, cycle by cycle
+        make check-random COUNT=100 RJITTER=1 RSEED="$(date +%j)"   # other layers every night; the log names the seed
+        make check check-tiles MRAM_REG=1   # with the optional register on the MRAM's read data
+        git clone -q --depth 1 -b f2 https://github.com/aws/aws-fpga.git ../aws-fpga
+        make f2-sim AWS=../aws-fpga IMAGE=photos/n01443537_goldfish.JPEG   # the Amazon F2 version, over its register interface
+        make coverage                 # lines of rtl/ that no test reaches, against results/coverage.txt
+
+    - name: Keep the coverage report
+      if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: at-mram-coverage
+        path: |
+          at-mram/build/pe4_cov/report.txt
+          at-mram/build/pe4_cov/annotated
+        if-no-files-found: ignore
 
     - name: Keep the build log if something failed
       if: failure()
