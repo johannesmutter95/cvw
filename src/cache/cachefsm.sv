@@ -48,6 +48,7 @@ module cachefsm import cvw::*; #(parameter READ_ONLY_CACHE = 0) (
   output logic       SetValid,          // Set the valid bit in the selected way and set
   output logic       ClearValid,        // Clear the valid bit in the selected way and set
   output logic       SetDirty,          // Set the dirty bit in the selected way and set
+  output logic       SelWriteData,      // Merge WriteData into the line data; like SetDirty but independent of Hit (timing)
   output logic       ClearDirty,        // Clear the dirty bit in the selected way and set
   output logic       SelWriteback,      // Overrides cached tag check to select a specific way and set for writeback
   output logic       LRUWriteEn,        // Update the LRU state
@@ -153,6 +154,12 @@ module cachefsm import cvw::*; #(parameter READ_ONLY_CACHE = 0) (
   assign SetDirty = (CurrState == STATE_ACCESS & (AnyUpdateHit | CMOZeroNoEviction)) |         // exclusion-tag: icache SetDirty
                     (CurrState == STATE_WRITE_LINE & (CacheRW[0])) |
                     (CurrState == STATE_WRITEBACK & (CMOpM[CMO_ZERO] & CacheBusAck));
+  // Line data select: the same states as SetDirty, without the hit term of STATE_ACCESS.  In STATE_ACCESS
+  // the line data is written only when SetDirty is set, so it is a don't care otherwise.  This keeps the
+  // tag compare out of the data input of the cache memories.
+  assign SelWriteData = (CurrState == STATE_ACCESS) |
+                        (CurrState == STATE_WRITE_LINE & (CacheRW[0])) |
+                        (CurrState == STATE_WRITEBACK & (CMOpM[CMO_ZERO] & CacheBusAck));
   assign ClearDirty = (CurrState == STATE_WRITE_LINE & ~(CacheRW[0])) |   // exclusion-tag: icache ClearDirty
                       (CurrState == STATE_FLUSH & LineDirty) | // This is wrong in a multicore snoop cache protocol.  Dirty must be cleared concurrently and atomically with writeback.  For single core cannot clear after writeback on bus ack and change flushadr.  Clears the wrong set.
   // Flush and eviction controls

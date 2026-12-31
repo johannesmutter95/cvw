@@ -135,6 +135,8 @@ module lsu import cvw::*; #(parameter cvw_t P) (
   logic                  LSUStoreAmoAccessFaultM;                // Store access fault
   logic                  HPTWFlushW;                             // HPTW needs to flush operation
   logic                  MemAccessInFlightM;                     // M-stage access started on the D$/bus (or performed and holding) and not yet captured
+  logic                  AmoPhase1M, AmoPhase2M, AmoCaptureM;    // Two-cycle cached AMO: read and capture, then compute and write
+  logic [P.LLEN-1:0]     UncachedReadDataWordM;                  // Read data that does not come from the D$ (bus or DTIM)
   logic                  MemAccessDoneM;                         // M-stage access performed and its result captured; do not re-issue
   logic                  HoldAccessM;                            // Suppress the M-stage access presented to the D$/bus (already performed)
   logic [P.LLEN-1:0]     ReadDataHoldM;                          // Captured read data of a performed access awaiting retirement
@@ -207,7 +209,7 @@ module lsu import cvw::*; #(parameter cvw_t P) (
     // aborted nor replayed.  Once performed while the pipeline is stalled, capture its result and hold it
     // until the pipeline advances; the walker may then use the D$/bus, and the access is not re-issued.
     logic MemAccessPerformedM;
-    assign MemAccessPerformedM = (DCacheCommittedM | BusCommittedM) & ~DCacheBusStallM & ~SpillStallM & ~SelHPTW;
+    assign MemAccessPerformedM = (DCacheCommittedM | BusCommittedM) & ~DCacheBusStallM & ~SpillStallM & ~SelHPTW & ~AmoPhase1M;
     assign MemAccessInFlightM  = (DCacheCommittedM | BusCommittedM) & ~MemAccessDoneM;
     always_ff @(posedge clk)
       if (reset | FlushW | ~StallW) MemAccessDoneM <= 1'b0;
@@ -241,7 +243,7 @@ module lsu import cvw::*; #(parameter cvw_t P) (
   assign GatedStallW = StallW & ~SelHPTW; // exclusion-tag: lsu-gated-stall
   assign DCacheBusStallM = DCacheStallM | LSUBusStallM;
   assign CacheBusHPTWStall = DCacheBusStallM | HPTWStall;
-  assign LSUStallM = CacheBusHPTWStall | SpillStallM;
+  assign LSUStallM = CacheBusHPTWStall | SpillStallM | AmoPhase1M;
 
   // AHB defines HSIZE 100/101/110 as 128/256/512-bit transfers, but funct3 uses those codes for the
   // unsigned integer loads lbu/lhu/lwu, which are byte/halfword/word accesses.  Clear the unsigned bit
@@ -347,7 +349,23 @@ module lsu import cvw::*; #(parameter cvw_t P) (
       else                   assign BusAtomic = 1'b0;
       assign BusRW = (~CacheableM & ~SelDTIM & ~HoldAccessM) ? LSURWM : '0;
       assign CacheableOrFlushCacheM = CacheableM | FlushDCacheM | (|CacheCMOpM[2:0]); // the D$ writes back on the bus for a CMO
-      assign CacheRWM = (CacheableM & ~SelDTIM & ~HoldAccessM) ? LSURWM : '0;
+      logic [1:0] CacheRWPreM;
+      assign CacheRWPreM = (CacheableM & ~SelDTIM & ~HoldAccessM) ? LSURWM : '0;
+      // A cached AMO takes two cycles so that the path tag compare -> read data -> AMO ALU -> write data
+      // is cut by a register.  Phase 1 is a read (it also handles a miss) that stalls the pipeline and
+      // captures the old value; phase 2 is the original AMO access with the ALU fed from the register.
+      // The cache keeps its address on PAdr and is not stalled in phase 1, so phase 2 sees the same set.
+      if (P.ZAAMO_SUPPORTED) begin : amophase
+        assign AmoPhase1M  = (CacheRWPreM == 2'b11) & LSUAtomicM[1] & ~AmoPhase2M & ~LSUFlushW;
+        assign AmoCaptureM = AmoPhase1M & ~DCacheStallM;
+        always_ff @(posedge clk)
+          if (reset | LSUFlushW | ~StallM | SelHPTW) AmoPhase2M <= 1'b0; // a page table walk in between: read again
+          else if (AmoCaptureM)            AmoPhase2M <= 1'b1;
+      end else begin : noamophase
+        assign {AmoPhase1M, AmoPhase2M, AmoCaptureM} = '0;
+      end
+      assign CacheRWM = AmoPhase1M ? 2'b10 : CacheRWPreM;
+      assign UncachedReadDataWordM = SelDTIM ? {{P.LLEN-P.XLEN{1'b0}}, DTIMReadDataWordM[P.XLEN-1:0]} : {LLENPOVERAHBW{FetchBuffer[P.XLEN-1:0]}};
       assign FlushDCache = FlushDCacheM & ~SelHPTW;
 
       localparam                     LINEBYTELEN = P.DCACHE_LINELENINBITS/8;              // Line length in bytes
@@ -357,11 +375,11 @@ module lsu import cvw::*; #(parameter cvw_t P) (
       cache #(.P(P), .PA_BITS(P.PA_BITS), .LINELEN(P.DCACHE_LINELENINBITS), .NUMSETS(P.DCACHE_WAYSIZEINBYTES*8/LINELEN),
               .OFFSETLEN(OFFSETLEN), .SETLEN(SETLEN),
               .NUMWAYS(P.DCACHE_NUMWAYS), .LOGBWPL(LLENLOGBWPL), .WORDLEN(CACHEWORDLEN), .MUXINTERVAL(P.LLEN), .READ_ONLY_CACHE(0)) dcache(
-        .clk, .reset, .Stall(GatedStallW & ~SelSpillE), .SelBusBeat, .FlushStage(LSUFlushW),
+        .clk, .reset, .Stall(GatedStallW & ~SelSpillE & ~AmoPhase1M), .SelBusBeat, .FlushStage(LSUFlushW),
         .CacheRW(CacheRWM),
         .FlushCache(FlushDCache), .NextSet(IEUAdrExtE[OFFSETLEN+SETLEN-1:0]), .PAdr(PAdrM),
         .ByteMask(ByteMaskSpillM), .BeatCount(BeatCount[AHBWLOGBWPL-1:AHBWLOGBWPL-LLENLOGBWPL]),
-        .WriteData(LSUWriteDataSpillM), .SelHPTW,
+        .WriteData(LSUWriteDataSpillM), .SelHPTW(SelHPTW | AmoPhase1M),
         .CacheStall(DCacheStallM), .CacheMiss(DCacheMiss), .CacheAccess(DCacheAccess),
         .CacheCommitted(DCacheCommittedM),
         .CacheBusAdr(DCacheBusAdr), .ReadDataWord(DCacheReadDataWordM),
@@ -399,11 +417,15 @@ module lsu import cvw::*; #(parameter cvw_t P) (
       else assign ReadDataWordMuxM[P.XLEN-1:0] = FetchBuffer[P.XLEN-1:0];
       assign LSUHBURST = 3'b0;
       assign {DCacheStallM, DCacheCommittedM, DCacheMiss, DCacheAccess, DCacheReadDataWordM} = '0;
+      assign {AmoPhase1M, AmoPhase2M, AmoCaptureM} = '0;
+      assign UncachedReadDataWordM = ReadDataWordMuxM;
     end
   end else begin : nobus // block: bus, only DTIM
     assign {LSUHWDATA, LSUHADDR, LSUHWRITE, LSUHSIZE, LSUHBURST, LSUHTRANS, LSUHWSTRB} = '0;
     assign DCacheReadDataWordM = '0;
     assign ReadDataWordMuxM = DTIMReadDataWordM;
+    assign {AmoPhase1M, AmoPhase2M, AmoCaptureM} = '0;
+    assign UncachedReadDataWordM = ReadDataWordMuxM;
     assign {LSUBusStallM, BusCommittedM} = '0;
     assign {DCacheMiss, DCacheAccess} = '0;
     assign {DCacheStallM, DCacheCommittedM} = '0;
@@ -414,7 +436,8 @@ module lsu import cvw::*; #(parameter cvw_t P) (
   /////////////////////////////////////////////////////////////////////////////////////////////
 
   if (P.ZAAMO_SUPPORTED | P.ZALRSC_SUPPORTED) begin : atomic
-    atomic #(P) atomic(.clk, .reset, .StallW, .ReadDataWordM(LittleEndianReadDataWordM), .BigEndianM, .IHWriteDataM, .PAdrM,
+    atomic #(P) atomic(.clk, .reset, .StallW, .ReadDataWordM(LittleEndianReadDataWordM), .UncachedReadDataWordM, .AmoCaptureM, .AmoPhase2M,
+      .BigEndianM, .IHWriteDataM, .PAdrM,
       .LSUFunct7M, .LSUFunct3M, .LSUAtomicM, .PreLSURWM, .LSUFlushW,
       .IMAWriteDataM, .SquashSCW, .LSURWM);
   end else begin : lrsc

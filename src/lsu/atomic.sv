@@ -21,6 +21,9 @@ module atomic import cvw::*; #(parameter cvw_t P, parameter bit ZABHA_SUPPORTED 
   input  logic                 reset,
   input  logic                 StallW,
   input  logic [P.LLEN-1:0]    ReadDataWordM,  // Endian-swapped LSU data before load formatting
+  input  logic [P.LLEN-1:0]    UncachedReadDataWordM, // Read data from the bus or DTIM, not from the D$
+  input  logic                 AmoCaptureM,   // Phase 1 of a cached AMO: capture the old value
+  input  logic                 AmoPhase2M,    // Phase 2 of a cached AMO: use the captured value
   input  logic                 BigEndianM,    // Select the addressed lane within the swapped data
   input  logic [P.XLEN-1:0]    IHWriteDataM,   // LSU WriteData XLEN because FPU does not issue atomic memory operation from FPU registers
   input  logic [P.PA_BITS-1:0] PAdrM,          // Physical memory address
@@ -44,7 +47,14 @@ module atomic import cvw::*; #(parameter cvw_t P, parameter bit ZABHA_SUPPORTED 
     // Enable the Zabha datapath when instruction decode supports the extension.
     amoread #(P, ZABHA_SUPPORTED) amoread(.ReadDataWordM, .PAdrM(PAdrM[3:0]), .BigEndianM,
       .SizeM(LSUFunct3M[1:0]), .AMOReadDataM);
-    amoalu #(P, ZABHA_SUPPORTED) amoalu(.ReadDataM(AMOReadDataM), .IHWriteDataM, .LSUFunct7M, .LSUFunct3M, .AMOResultM);
+    // A cached AMO reads in one cycle and writes in the next: the ALU works on the captured value.
+    // An uncached AMO uses the bus (or DTIM) data, which is already registered.
+    logic [P.XLEN-1:0] AMOReadDataQ, AMOReadDataUncM, AMOOperandM;
+    flopen #(P.XLEN) amoreadreg(clk, AmoCaptureM, AMOReadDataM, AMOReadDataQ);
+    amoread #(P, ZABHA_SUPPORTED) amoreadunc(.ReadDataWordM(UncachedReadDataWordM), .PAdrM(PAdrM[3:0]), .BigEndianM,
+      .SizeM(LSUFunct3M[1:0]), .AMOReadDataM(AMOReadDataUncM));
+    assign AMOOperandM = AmoPhase2M ? AMOReadDataQ : AMOReadDataUncM;
+    amoalu #(P, ZABHA_SUPPORTED) amoalu(.ReadDataM(AMOOperandM), .IHWriteDataM, .LSUFunct7M, .LSUFunct3M, .AMOResultM);
     mux2 #(P.XLEN) wdmux(IHWriteDataM, AMOResultM, LSUAtomicM[1], IMAWriteDataM);
   end else
     assign IMAWriteDataM = IHWriteDataM;
