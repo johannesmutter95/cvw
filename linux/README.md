@@ -7,6 +7,7 @@
 3. [Disassembling the Binaries for Debugging](#disassembly)
 4. [Generating test-vectors for regression](#testvectors)
 5. [Creating a Bootable SD Card](#sdcard)
+6. [Building the Images without Buildroot](#nobuildroot)
 
 ## Setting up Buildroot <a name="buildroot"></a>
 
@@ -73,3 +74,14 @@ for example
 ```bash
 $ ./flash-sd.sh -b $RISCV/buildroot -d $RISCV/buildroot/output/images/wally-vcu108.dtb /dev/sdb
 ```
+
+## Building the Images without Buildroot <a name="nobuildroot"></a>
+
+Buildroot downloads its sources from kernel.org, busybox.net, gnu.org and other sites. Where only GitHub is reachable, `images-without-buildroot.sh` builds the kernel (with `board/wally/linux.config`), a BusyBox root file system (buildroot's skeleton, `board/wally/busybox.config` and `rootfs_overlay`) and OpenSBI from GitHub sources with a prebuilt `riscv64-unknown-linux-gnu` toolchain, and dumps the test vectors with QEMU, into the same places under `$RISCV` as the Makefile:
+
+```bash
+$ ./images-without-buildroot.sh
+$ wsim buildroot buildroot --sim verilator --args +INSTR_LIMIT=600000000
+```
+
+The image is smaller than buildroot's (BusyBox 1.36.1, no benchmarks); the header of the script lists the differences and the tools it needs. With it Wally reaches `WallyHostname login:` after about 134 million instructions, 33 minutes in Verilator; the simulation then ends by the watchdog and the console is in `sim/verilator/logs/buildroot_uart.out`.
