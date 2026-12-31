@@ -36,7 +36,7 @@ JOBS=-j$(nproc)
 export ARCH=riscv CROSS_COMPILE=riscv64-unknown-linux-gnu-
 SYSROOT=$(${CROSS_COMPILE}gcc -print-sysroot)
 # Wally's extensions that QEMU's plain rv64 leaves off and the device tree announces to the kernel
-QEMU_CPU=rv64,zicond=true,zfa=true,zfh=true,zcb=true,zbc=true,zkn=true,zkt=true,sstc=true,svadu=true,svnapot=true
+QEMU_CPU=rv64,zicond=true,zfa=true,zfh=true,zcb=true,zbc=true,zkn=true,zkt=true,sstc=true,svadu=true,svnapot=true,svinval=true,svpbmt=true
 
 mkdir -p "$WORK" "$IMAGES"/disassembly "$TESTVECTORS"
 cd "$WORK"
