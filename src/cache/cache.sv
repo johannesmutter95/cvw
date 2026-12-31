@@ -61,7 +61,7 @@ module cache import cvw::*; #(parameter cvw_t P,
   logic [SETLEN-1:0]             CacheSetData;
   logic [SETLEN-1:0]             CacheSetTag, CacheSetLRU;
   logic [LINELEN-1:0]            LineWriteData;
-  logic                          ClearDirty, SetDirty, SetValid, ClearValid;
+  logic                          ClearDirty, SetDirty, SetValid, ClearValid, SelWriteData;
   logic [LINELEN-1:0]            ReadDataLineWay [NUMWAYS-1:0];
   logic [NUMWAYS-1:0]            HitWay, ValidWay;
   logic                          Hit;
@@ -161,7 +161,7 @@ module cache import cvw::*; #(parameter cvw_t P,
 
     assign DemuxedByteMask = BlankByteMask << ((MUXINTERVAL/8) * WordOffsetAddr);
 
-    assign FetchBufferByteSel = SetDirty ? ~DemuxedByteMask : '1;  // If load miss set all muxes to 1.
+    assign FetchBufferByteSel = SelWriteData ? ~DemuxedByteMask : '1;  // If load miss set all muxes to 1.
 
     // Merge write data into fetched cache line for store miss
     // cbo.zero takes every byte from WriteData, which the LSU forces to zero
@@ -211,7 +211,7 @@ module cache import cvw::*; #(parameter cvw_t P,
     .FlushStage, .InvalidateFlushStage, .CacheRW, .Stall,
     .Hit, .LineDirty, .HitLineDirty, .CacheStall, .CacheCommitted,
     .CacheMiss, .CacheAccess, .SelAdrData, .SelAdrTag, .SelVictim,
-    .ClearDirty, .SetDirty, .SetValid, .ClearValid, .SelWriteback,
+    .ClearDirty, .SetDirty, .SelWriteData, .SetValid, .ClearValid, .SelWriteback,
     .FlushAdrCntEn, .FlushWayCntEn, .FlushCntRst,
     .FlushAdrFlag, .FlushWayFlag, .FlushCache, .SelFetchBuffer,
     .InvalidateCache, .CMOpM, .CacheEn, .LRUWriteEn);
